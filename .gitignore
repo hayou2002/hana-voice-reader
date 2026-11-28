@@ -1,0 +1,13 @@
+node_modules/
+**/node_modules/
+*.log
+*.tmp
+*.zip
+*.bak
+*.wav
+*.mp3
+.DS_Store
+Thumbs.db
+
+# Local helper scripts (not part of the app)
+/*.ps1
