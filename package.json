@@ -1,6 +1,6 @@
 {
   "name": "hana-voice-reader",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "type": "module",
   "description": "语音朗读：消息小喇叭、自动朗读、云端 TTS 方案与朗读策略的独立 Hana 扩展"

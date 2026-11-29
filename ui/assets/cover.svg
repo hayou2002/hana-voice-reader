@@ -31,9 +31,9 @@
     <circle cx="150" cy="150" r="106" fill="#f2f6f1"/>
 
     <path d="M103 132h28l42-32v100l-42-32h-28z" fill="#3d7a5e"/>
-    <path d="M196 116c17 17 17 51 0 68" fill="none" stroke="#5f9274" stroke-width="7" stroke-linecap="round"/>
-    <path d="M216 96c30 31 30 77 0 108" fill="none" stroke="#79a387" stroke-width="7" stroke-linecap="round"/>
-    <path d="M236 76c43 45 43 103 0 148" fill="none" stroke="#a8c0ac" stroke-width="7" stroke-linecap="round"/>
+<path d="M196 116c17 17 17 51 0 68" fill="none" stroke="#5f9274" stroke-width="7" stroke-linecap="round"/>
+<path d="M216 96c30 31 30 77 0 108" fill="none" stroke="#79a387" stroke-width="7" stroke-linecap="round"/>
+<path d="M236 76c43 45 43 103 0 148" fill="none" stroke="#a8c0ac" stroke-width="7" stroke-linecap="round"/>
 
     <g fill="#c7b8a3">
       <rect x="70" y="224" width="160" height="6" rx="3"/>

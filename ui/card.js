@@ -8,6 +8,7 @@ const state = {
   meta: null,
   status: null,
   cache: null,
+  patches: null,
   diag: [],
   editingId: "",
   draft: null,
@@ -268,11 +269,68 @@ function renderDiag() {
     .join("\n");
 }
 
+const PATCH_TONE = {
+  installed: ["已安装", "ok"],
+  absent: ["未安装", "warn"],
+  partial: ["部分安装", "warn"],
+  restricted: ["无法核验", "warn"],
+  unavailable: ["不可用", "bad"],
+};
+
+function renderPatches() {
+  const status = state.patches?.icon || state.patches?.patches?.icon || null;
+  const iconState = $("entryIconState");
+  const iconBadge = $("entryIconBadge");
+  const hint = $("entryHint");
+  const apply = $("entryApplyBtn");
+  const restore = $("entryRestoreBtn");
+  if (!status) {
+    if (iconState) iconState.textContent = "还没读到补丁状态。";
+    if (iconBadge) {
+      iconBadge.textContent = "未知";
+      iconBadge.className = "badge";
+    }
+    return;
+  }
+  const [label, tone] = PATCH_TONE[status.state] || PATCH_TONE.absent;
+  if (iconBadge) {
+    iconBadge.textContent = label;
+    iconBadge.className = `badge ${tone}`;
+  }
+  if (iconState) iconState.textContent = status.message || label;
+  if (hint) {
+    hint.textContent =
+      status.available === false
+        ? "补丁脚本不完整，重新安装这个 App 可以修复。"
+        : status.state === "restricted"
+          ? "Hana 的 App 进程读不到渲染器目录，安装/还原会交给子进程执行。"
+          : status.installed
+            ? "如果回复下方仍然不是喇叭，请重开一次 Hana 窗口。"
+            : "点「安装补丁」后重开一次 Hana 窗口，回复下方会出现小喇叭。";
+  }
+  if (apply) {
+    apply.disabled = status.available === false;
+    apply.textContent = status.installed ? "重新安装" : "安装补丁";
+  }
+  if (restore) restore.disabled = status.restorable !== true;
+}
+
+async function loadPatches() {
+  try {
+    const data = await get("/patch-status");
+    state.patches = data;
+  } catch (error) {
+    state.patches = { icon: { state: "restricted", message: error.message } };
+  }
+  renderPatches();
+}
+
 function renderAll() {
   renderHeader();
   renderSchemeList();
   renderSpeechSettings();
   renderCache();
+  renderPatches();
   renderDiag();
 }
 
@@ -580,67 +638,100 @@ async function fetchVoices() {
   }
 }
 
-function renderVoiceList(voices) {
-  const root = $("voiceList");
-  if (!root) return;
-  root.replaceChildren();
-  const list = Array.isArray(voices) ? voices : [];
-  if (!list.length) {
-    root.hidden = true;
-    return;
-  }
-  root.hidden = false;
-  const visible = list.slice(0, 80);
-  for (const voice of visible) {
-    const button = node("button", "voice-option");
-    button.type = "button";
-    button.title = voice.language || voice.id;
-    button.append(node("span", "voice-option-name", voice.displayName || voice.id));
-    if (voice.language) button.append(node("span", "voice-option-note", voice.language));
-    button.addEventListener("click", () => {
-      $("schemeVoice").value = voice.id;
-      for (const item of root.querySelectorAll(".voice-option")) {
-        item.classList.toggle("is-selected", item === button);
-      }
-      setText("voiceStatus", `已选择 ${voice.displayName || voice.id}`);
-    });
-    if ($("schemeVoice").value === voice.id) button.classList.add("is-selected");
-    root.append(button);
-  }
-  if (list.length > visible.length) {
-    root.append(node("span", "voice-list-more", `另有 ${list.length - visible.length} 个，可在输入框搜索`));
-  }
+/**
+ * 音色 / 模型列表：全部渲染，靠搜索框过滤。
+ *
+ * 豆包有 400+ 音色，截断到 80 个用户根本选不到想要的那个；
+ * 但一次铺 400 个按钮在窄卡片里也不现实，所以给搜索框，
+ * 默认只显示前 60 个，输入关键词时在全部数据里过滤。
+ */
+const LIST_INITIAL = 60;
+const LIST_MAX_RENDER = 400;
+
+function matchesQuery(item, query) {
+  if (!query) return true;
+  const text = [item.id, item.displayName, item.name, item.language, item.label]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return text.includes(query);
 }
 
-function renderModelList(models) {
-  const root = $("modelList");
+function renderOptionList(root, statusId, inputId, items, toOption, onPick) {
   if (!root) return;
   root.replaceChildren();
-  const list = Array.isArray(models) ? models : [];
+  const list = Array.isArray(items) ? items : [];
   if (!list.length) {
     root.hidden = true;
     return;
   }
   root.hidden = false;
-  for (const item of list.slice(0, 80)) {
-    const id = typeof item === "string" ? item : item?.id;
-    if (!id) continue;
-    const label = typeof item === "string" ? item : item.displayName || item.name || id;
+  const query = ($("voiceSearch")?.value || "").trim().toLowerCase();
+  const filtered = list.filter((item) => matchesQuery(toOption(item), query));
+  const limit = query ? LIST_MAX_RENDER : LIST_INITIAL;
+  const currentValue = $(inputId)?.value || "";
+  for (const item of filtered.slice(0, limit)) {
+    const option = toOption(item);
+    if (!option.id) continue;
     const button = node("button", "voice-option");
     button.type = "button";
-    button.title = id;
-    button.append(node("span", "voice-option-name", label));
-    if (label !== id) button.append(node("span", "voice-option-note", id));
+    button.title = option.note || option.id;
+    button.append(node("span", "voice-option-name", option.label || option.id));
+    if (option.note) button.append(node("span", "voice-option-note", option.note));
     button.addEventListener("click", () => {
-      $("schemeModel").value = id;
+      $(inputId).value = option.id;
       for (const entry of root.querySelectorAll(".voice-option")) {
         entry.classList.toggle("is-selected", entry === button);
       }
-      setText("modelStatus", `已选择模型 ${label}`);
+      setText(statusId, `已选择 ${option.label || option.id}`);
+      onPick?.(option);
     });
-    if ($("schemeModel").value === id) button.classList.add("is-selected");
+    if (currentValue === option.id) button.classList.add("is-selected");
     root.append(button);
   }
+  const hidden = filtered.length - Math.min(filtered.length, limit);
+  if (hidden > 0) {
+    root.append(
+      node("span", "voice-list-more", `还有 ${hidden} 个，输入关键词继续缩小`),
+    );
+  }
+}
+
+function renderVoiceList(voices) {
+  state.voiceOptions = Array.isArray(voices) ? voices : [];
+  const search = $("voiceSearch");
+  if (search) search.hidden = state.voiceOptions.length <= LIST_INITIAL;
+  renderOptionList(
+    $("voiceList"),
+    "voiceStatus",
+    "schemeVoice",
+    state.voiceOptions,
+    (voice) => ({
+      id: voice.id,
+      label: voice.displayName || voice.id,
+      note: voice.language || "",
+    }),
+  );
+}
+
+function renderModelList(models) {
+  state.modelOptions = Array.isArray(models) ? models : [];
+  const search = $("voiceSearch");
+  if (search && state.modelOptions.length > LIST_INITIAL) search.hidden = false;
+  renderOptionList(
+    $("modelList"),
+    "modelStatus",
+    "schemeModel",
+    state.modelOptions,
+    (item) => {
+      const id = typeof item === "string" ? item : item?.id;
+      return {
+        id,
+        label: typeof item === "string" ? item : item?.displayName || item?.name || id,
+        note: typeof item === "string" ? "" : item?.id && item.id !== item.displayName ? item.id : "",
+      };
+    },
+  );
 }
 
 async function playBase64Audio(data) {
@@ -860,6 +951,10 @@ function bindEvents() {
   $("testSchemeBtn").addEventListener("click", testScheme);
   $("fetchModelsBtn").addEventListener("click", fetchModels);
   $("fetchVoicesBtn").addEventListener("click", fetchVoices);
+  $("voiceSearch")?.addEventListener("input", () => {
+    renderVoiceList(state.voiceOptions || []);
+    renderModelList(state.modelOptions || []);
+  });
   $("schemeFollowGlobal").addEventListener("change", () => {
     $("schemeSpeed").disabled = $("schemeFollowGlobal").checked;
   });
@@ -897,6 +992,26 @@ function bindEvents() {
     }
   });
   $("diagRefreshBtn").addEventListener("click", loadDiag);
+  $("entryApplyBtn").addEventListener("click", () => runPatch("apply"));
+  $("entryRestoreBtn").addEventListener("click", () => runPatch("restore"));
+  $("entryRefreshBtn").addEventListener("click", loadPatches);
+}
+
+async function runPatch(action) {
+  const button = action === "apply" ? $("entryApplyBtn") : $("entryRestoreBtn");
+  const path = action === "apply" ? "/patch-apply" : "/patch-restore";
+  setBusy(button, true, action === "apply" ? "安装中…" : "还原中…");
+  try {
+    const data = await post(path, { kind: "icon" });
+    if (data?.status) state.patches = { ...(state.patches || {}), icon: data.status };
+    renderPatches();
+    notify(data?.message || (action === "apply" ? "补丁已安装" : "补丁已还原"), "ok");
+  } catch (error) {
+    notify(error.message, "bad");
+    await loadPatches();
+  } finally {
+    setBusy(button, false);
+  }
 }
 
 async function boot() {
@@ -910,6 +1025,7 @@ async function boot() {
   bindEvents();
   switchTab("voices");
   await loadAll();
+  await loadPatches();
   await loadDiag();
 }
 

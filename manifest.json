@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "voice-reader",
   "name": "语音朗读",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "AI 回复下方的小喇叭与自动朗读。支持豆包内置语音、云端 TTS 自定义方案、音色获取、朗读策略、情绪与缓存预取；完全独立于语音输入。",
   "entry": "index.js",
   "icon": "assets/icon.svg",

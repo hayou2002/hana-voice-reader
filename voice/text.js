@@ -53,8 +53,17 @@ export function stripTagBlocks(input, tags) {
   return text;
 }
 
+/**
+ * 宿主把 MOOD 渲染成独立的块，但历史记录里也可能是一段纯文本：
+ *   `✿ MOOD\n有点担心。\n\n正文…`
+ * 这类前缀永远出现在开头，整段删掉，不参与朗读。
+ */
+const MOOD_PREFIX_RE =
+  /^\s*(?:[^\p{L}\p{N}\s]{0,4}\s*)?(?:MOOD|PULSE|REFLECT)\s*\r?\n(?:[\s\S]*?)(?:\r?\n\s*\r?\n|$)/iu;
+
 export function stripHostMetadata(input) {
-  return stripTagBlocks(input, HOST_METADATA_BLOCKS);
+  const text = stripTagBlocks(input, HOST_METADATA_BLOCKS);
+  return text.replace(MOOD_PREFIX_RE, "");
 }
 
 const LIST_DIGITS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];

@@ -135,6 +135,7 @@
                     <button id="fetchVoicesBtn" class="button ghost small" type="button">获取</button>
                   </span>
                   <span id="voiceStatus" class="field-note"></span>
+                  <input id="voiceSearch" type="search" spellcheck="false" autocomplete="off" placeholder="搜索音色名或语言" hidden />
                 <div id="voiceList" class="voice-list" aria-label="可用音色"></div>
                 </label>
 
@@ -266,6 +267,36 @@
               <div><dt>首段策略</dt><dd>短段先出，后续 80–140 字</dd></div>
             </dl>
             <p class="hint">先返回第一段就播放，后台继续合成；不是整篇合成完才出声。</p>
+          </section>
+
+          <section class="block" aria-labelledby="entryTitle">
+            <div class="block-head">
+              <div>
+                <h2 id="entryTitle">朗读入口</h2>
+                <p class="block-note">回复下方的小喇叭和顶栏的自动朗读开关需要一次渲染层补丁。</p>
+              </div>
+              <button id="entryApplyBtn" class="button primary small" type="button">安装补丁</button>
+            </div>
+            <div class="switch-row compact">
+              <div class="switch-copy">
+                <span class="row-title">小喇叭 · 回复操作行</span>
+                <span id="entryIconState" class="row-note">正在检查…</span>
+              </div>
+              <span id="entryIconBadge" class="badge">检查中</span>
+            </div>
+            <div class="switch-row compact">
+              <div class="switch-copy">
+                <span class="row-title">自动朗读开关 · 顶栏右侧</span>
+                <span class="row-note">开启时是喇叭，关闭时是喇叭加斜线。</span>
+              </div>
+              <span id="entryAutoBadge" class="badge">随补丁</span>
+            </div>
+            <p id="entryHint" class="hint"></p>
+            <div class="button-row">
+              <button id="entryRestoreBtn" class="button ghost small" type="button">还原补丁</button>
+              <button id="entryRefreshBtn" class="button ghost small" type="button">重新检查</button>
+            </div>
+            <p class="hint">安装或还原后要重开一次 Hana 窗口才生效；宿主升级后需要重新安装。</p>
           </section>
 
           <section class="block">

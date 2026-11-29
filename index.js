@@ -30,7 +30,7 @@ import {
   schemeService,
   writeConfig,
 } from "./voice/store.js";
-import { playAudioFile, startStreamPlayback, stopPlayback } from "./voice/player.js";
+import { stopPlayback } from "./voice/player.js";
 
 export const name = "voice-reader";
 
@@ -53,44 +53,11 @@ const PLAYBACK_DIR = path.join(DATA_DIR, "playback");
 const PATCH_STATE_PATH = path.join(DATA_DIR, "icon-patch.json");
 const DIAG_LOG_PATH = path.join(DATA_DIR, "playback-diag.log");
 const APPLY_SCRIPT = path.join(APP_DIR, "patch", "apply.mjs");
-const RESTORE_SCRIPT = path.join(APP_DIR, "patch", "restore.mjs");
-const CSP_SCRIPT = path.join(APP_DIR, "patch", "fix-csp-media-src.mjs");
-const AUTOPLAY_SCRIPT = path.join(APP_DIR, "patch", "fix-autoplay-policy.mjs");
+const PATCH_COMPONENT = path.join(APP_DIR, "patch", "hana-patch.mjs");
 const PATCH_REPORT_PATH = path.join(DATA_DIR, "patch-report.json");
 const PATCH_TIMEOUT_MS = 120000;
 const PATCH_OUTPUT_LIMIT = 12000;
-const PATCH_KINDS = new Set(["icon", "csp", "autoplay"]);
 const ICON_MARKER = "data-hana-voice-reader-icon";
-const AUTOPLAY_MARKER = 'autoplayPolicy:"no-user-gesture-required"';
-function resolveHanaAsarPath() {
-  const candidates = [
-    process.env.HANA_ASAR_PATH,
-    process.resourcesPath ? path.join(process.resourcesPath, "app.asar") : "",
-    path.join(path.dirname(process.execPath || ""), "resources", "app.asar"),
-    "C:\\Program Files\\HanaAgent\\resources\\app.asar",
-    "/Applications/HanaAgent.app/Contents/Resources/app.asar",
-    "/opt/HanaAgent/resources/app.asar",
-    "/usr/lib/hanaagent/resources/app.asar",
-    path.join(process.env.HOME || process.env.USERPROFILE || "", ".local", "share", "HanaAgent", "resources", "app.asar"),
-  ].filter(Boolean);
-  return candidates.find((candidate) => {
-    try {
-      return fs.statSync(candidate).isFile();
-    } catch {
-      return false;
-    }
-  }) || candidates[0] || "";
-}
-
-const APP_ASAR_PATH = resolveHanaAsarPath();
-const CSP_BACKUP_DIR = path.join(HANA_HOME, "app-backups", "hana-csp-media-src");
-const AUTOPLAY_SCRIPT_BACKUP = path.join(
-  HANA_HOME,
-  "app-backups",
-  "hana-autoplay-policy-20261128",
-  "app.asar",
-);
-const AUTOPLAY_STABLE_BACKUP = path.join(DATA_DIR, "patch-backups", "autoplay", "app.asar");
 const APP_VERSION = "0.1.0";
 
 
@@ -396,78 +363,8 @@ function readPatchState() {
 function patchHostPaths() {
   const reads = [HANA_HOME, APP_DIR];
   const writes = [HANA_HOME];
-  /*
-   * 自动播放补丁要写 Program Files 下的 app.asar。这里不能只依赖
-   * APP_ASAR_PATH：App 进程在权限模型里连 statSync 都会抛错，
-   * `resolveHanaAsarPath()` 的探测全部失败后留下的往往是
-   * `artifacts/server/<版本>/resources/app.asar` 这种不存在的路径。
-   * 所以按平台把候选安装目录全部列出来，存在的那个自然生效，
-   * 不存在的条目留在 allow 列表里也无害。
-   */
-  for (const resources of hanaResourcesDirs()) {
-    reads.push(resources);
-    writes.push(resources);
-  }
-  /*
-   * 自动播放补丁要在本机找 asar 模块（不联网、不走 npx），
-   * npm 的全局与缓存目录也要可读，否则会误报「未找到 asar 模块」。
-   */
-  for (const dir of [
-    process.env.APPDATA ? path.join(process.env.APPDATA, "npm") : "",
-    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "npm-cache") : "",
-    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "pi-node") : "",
-  ]) {
-    if (dir) reads.push(dir);
-  }
+  /* 补丁只写 `<HANA_HOME>/artifacts/renderer`，不需要访问 Program Files。 */
   return { reads: uniquePaths(reads), writes: uniquePaths(writes) };
-}
-
-/** Hana 安装目录下 resources/ 的候选位置（含 app.asar）。 */
-function hanaResourcesDirs() {
-  const dirs = [];
-  const push = (value) => {
-    if (value) dirs.push(path.dirname(path.resolve(value)));
-  };
-  push(APP_ASAR_PATH);
-  if (process.resourcesPath) dirs.push(path.resolve(process.resourcesPath));
-  if (process.execPath) dirs.push(path.join(path.dirname(process.execPath), "resources"));
-  if (process.platform === "win32") {
-    for (const base of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]) {
-      if (base) dirs.push(path.join(base, "HanaAgent", "resources"));
-    }
-    dirs.push("C:\\Program Files\\HanaAgent\\resources");
-  } else if (process.platform === "darwin") {
-    dirs.push("/Applications/HanaAgent.app/Contents/Resources");
-  } else {
-    dirs.push("/opt/HanaAgent/resources", "/usr/lib/hanaagent/resources");
-  }
-  return dirs;
-}
-
-/**
- * 自动播放补丁要修改的 app.asar。
- *
- * App 进程在权限模型里没法 `statSync` 宿主目录，`resolveHanaAsarPath()`
- * 的探测会全部失败，最后退回的可能是 `artifacts/server/.../resources/app.asar`
- * 这种不存在的位置。直接把这种「明显不是安装目录」的路径交给脚本，
- * 会得到一个无意义的失败。这里按平台重新挑一次真实安装位置，
- * 只保留看起来像 Hana 安装目录的候选。
- */
-function resolvePatchAsarPath() {
-  const candidates = hanaResourcesDirs()
-    .map((dir) => path.join(dir, "app.asar"))
-    .filter((file) => /[\\/]HanaAgent[\\/]|[\\/]hanaagent[\\/]/i.test(file));
-  if (process.platform === "win32") {
-    candidates.unshift("C:\\Program Files\\HanaAgent\\resources\\app.asar");
-  }
-  const existing = candidates.find((file) => {
-    try {
-      return fs.statSync(file).isFile();
-    } catch {
-      return false;
-    }
-  });
-  return existing || candidates[0] || APP_ASAR_PATH;
 }
 
 function uniquePaths(list) {
@@ -606,7 +503,8 @@ function rendererDirs() {
         const stat = fs.statSync(dir);
         return { dir, mtimeMs: stat.mtimeMs };
       })
-      .filter((entry) => fs.existsSync(path.join(entry.dir, "index.html")))
+      // 新版渲染器不一定还叫 index.html，按「有能启动聊天界面的 HTML」认。
+      .filter((entry) => chatPagesIn(entry.dir).length > 0)
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
       .map((entry) => entry.dir);
   } catch {
@@ -618,105 +516,29 @@ function currentRendererDir() {
   return rendererDirs()[0] || null;
 }
 
+const CHAT_ENTRY_RE =
+  /<script[^>]+type="module"[^>]+src="\.\/assets\/(?:main|mobile|pad)-[^"]+\.js"/i;
+
+/** 一个渲染器目录下能启动聊天界面的页面。 */
+function chatPagesIn(dir) {
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((name) => /\.html$/i.test(name))
+    .map((name) => path.join(dir, name))
+    .filter((file) => {
+      const html = readTextFile(file);
+      return html.includes("</body>") && CHAT_ENTRY_RE.test(html);
+    });
+}
+
 function iconMarkerIn(dir) {
   if (!dir) return false;
-  return ["index.html", "mobile.html", "pad.html"].some((page) =>
-    readTextFile(path.join(dir, page)).includes(ICON_MARKER),
-  );
-}
-
-function cspMarkerIn(dir) {
-  if (!dir) return { modulePatched: false, htmlPatched: false };
-  const moduleText = readTextFile(path.join(dir, "modules", "connection-csp.js"));
-  return {
-    modulePatched: moduleText.includes('"media-src"'),
-    htmlPatched: ["mobile.html", "quick-chat.html"].some((page) => {
-      const html = readTextFile(path.join(dir, page));
-      const policy = /Content-Security-Policy"\s+content="([^"]*)"/.exec(html)?.[1] || "";
-      return /media-src[^;]*\bdata:/.test(policy);
-    }),
-  };
-}
-
-function cspBackupCount() {
-  try {
-    return fs
-      .readdirSync(CSP_BACKUP_DIR, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .length;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * 分块搜索 app.asar 里的补丁标记，避免每次打开设置页都把 60MB 整包读进内存。
- */
-function fileContains(file, marker) {
-  const needle = Buffer.from(marker);
-  let fd;
-  try {
-    fd = fs.openSync(file, "r");
-    const size = fs.fstatSync(fd).size;
-    const chunkSize = 1024 * 1024;
-    let carry = Buffer.alloc(0);
-    let position = 0;
-    while (position < size) {
-      const length = Math.min(chunkSize, size - position);
-      const chunk = Buffer.allocUnsafe(length);
-      const read = fs.readSync(fd, chunk, 0, length, position);
-      if (!read) break;
-      const combined = Buffer.concat([carry, chunk.subarray(0, read)]);
-      if (combined.indexOf(needle) >= 0) return true;
-      const keep = Math.max(0, needle.length - 1);
-      carry = combined.subarray(Math.max(0, combined.length - keep));
-      position += read;
-    }
-    return false;
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-}
-
-function autoplayBackupCandidates() {
-  const candidates = [AUTOPLAY_STABLE_BACKUP, AUTOPLAY_SCRIPT_BACKUP];
-  try {
-    const backupRoot = path.join(HANA_HOME, "app-backups");
-    for (const name of fs.readdirSync(backupRoot)) {
-      if (/^app-before-autoplay-policy.*\.asar$/i.test(name) || /^app\.asar\.before-/i.test(name)) {
-        candidates.push(path.join(backupRoot, name));
-      }
-    }
-  } catch {
-    /* 没有额外备份目录时只用固定位置 */
-  }
-  return [...new Set(candidates.map((item) => path.resolve(item)))];
-}
-
-function findAutoplayBackup() {
-  for (const file of autoplayBackupCandidates()) {
-    if (file === path.resolve(APP_ASAR_PATH)) continue;
-    /*
-     * `fs.existsSync` 在权限模型下遇到未授权路径会直接抛 ERR_ACCESS_DENIED，
-     * 不是返回 false。备份目录有一部分在 App 的授权范围之外，这里逐个兜住，
-     * 否则 /patch-status 或还原会被一个读不到的候选路径带崩。
-     */
-    try {
-      if (!fs.existsSync(file)) continue;
-      if (!fileContains(file, AUTOPLAY_MARKER)) return file;
-    } catch {
-      continue;
-    }
-  }
-  return null;
+  return chatPagesIn(dir).some((file) => readTextFile(file).includes(ICON_MARKER));
 }
 
 function iconPatchStatus() {
@@ -725,8 +547,8 @@ function iconPatchStatus() {
   const marker = dir ? iconMarkerIn(dir) : false;
   const scriptsReady =
     fs.existsSync(APPLY_SCRIPT) &&
-    fs.existsSync(RESTORE_SCRIPT) &&
-    fs.existsSync(path.join(APP_DIR, "patch", "speaker-icon.js"));
+    fs.existsSync(PATCH_COMPONENT) &&
+    fs.existsSync(path.join(APP_DIR, "patch", "reader-lite.js"));
   /*
    * Hana 的 App 文件权限只覆盖 App 自己的目录；渲染器目录在宿主的
    * artifacts 下，App 进程可能读不到。读不到不等于不可用：apply/restore
@@ -762,129 +584,6 @@ function iconPatchStatus() {
   };
 }
 
-function cspPatchStatus() {
-  const dir = currentRendererDir();
-  const markers = dir ? cspMarkerIn(dir) : { modulePatched: false, htmlPatched: false };
-  const backupCount = cspBackupCount();
-  const scriptReady = fs.existsSync(CSP_SCRIPT);
-  const report = reportedInstalled("csp");
-  const installed = Boolean(
-    dir ? markers.modulePatched || markers.htmlPatched : report || backupCount > 0,
-  );
-  const available = scriptReady;
-  const restorable = Boolean(available && (installed || !dir));
-  let message = "";
-  if (!scriptReady) {
-    message = "CSP 补丁脚本缺失，无法安装或还原。";
-  } else if (!dir) {
-    message = report
-      ? "已按上次安装记录显示为已安装；当前 App 进程读不到渲染器目录，无法现场核验。"
-      : "当前 App 进程读不到渲染器目录，无法核验安装状态；安装/还原会交给子进程执行。";
-  } else if (installed) {
-    const parts = [];
-    if (markers.modulePatched) parts.push("CSP 模块");
-    if (markers.htmlPatched) parts.push("内联 CSP 页面");
-    const partial = !(markers.modulePatched && markers.htmlPatched);
-    const prefix = partial ? "部分安装：只检测到" : "已检测到";
-    message =
-      backupCount > 0
-        ? `${prefix} ${parts.join("、")}的 media-src，备份可还原。`
-        : `${prefix} ${parts.join("、")}的 media-src，但找不到脚本备份，暂不能自动还原。`;
-  } else if (backupCount > 0) {
-    message = "当前渲染器未检测到补丁；发现旧备份，可能来自之前版本，重装后再还原更安全。";
-  } else {
-    message = "未安装。补丁会允许 data:/blob: 音频播放。";
-  }
-  /*
-   * 四态：未安装 / 已安装 / 部分安装 / 状态读取受限。
-   * CSP 会分别改模块和两处内联页面，只打上一部分时要说清「部分安装」，
-   * 不能让用户以为整条补丁都生效了。
-   */
-  let patchState;
-  if (!scriptReady) patchState = "unavailable";
-  else if (!dir) patchState = "restricted";
-  else if (!installed) patchState = "absent";
-  else if (markers.modulePatched && markers.htmlPatched) patchState = "installed";
-  else patchState = "partial";
-  return {
-    id: "csp",
-    label: "媒体 CSP 补丁",
-    installed,
-    available,
-    restorable,
-    message,
-    backupCount,
-    verified: Boolean(dir),
-    state: patchState,
-    modulePatched: markers.modulePatched,
-    htmlPatched: markers.htmlPatched,
-  };
-}
-
-function autoplayPatchStatus() {
-  const scriptReady = fs.existsSync(AUTOPLAY_SCRIPT);
-  let asarReadable = false;
-  let installed = false;
-  let readError = "";
-  const report = reportedInstalled("autoplay");
-  try {
-    if (fs.existsSync(APP_ASAR_PATH)) {
-      fs.accessSync(APP_ASAR_PATH, fs.constants.R_OK);
-      asarReadable = true;
-      installed = fileContains(APP_ASAR_PATH, AUTOPLAY_MARKER);
-    }
-  } catch (error) {
-    readError = error instanceof Error ? error.message : String(error);
-  }
-  let backup = null;
-  try {
-    backup = findAutoplayBackup();
-  } catch {
-    backup = null;
-  }
-  /*
-   * App 进程受 Hana 文件权限模型限制，读不到 Program Files 下的 app.asar。
-   * 这时不能把「读不到」当成「不可用」：安装脚本由子进程执行，仍可能成功。
-   * 状态只能标为不可判定，按钮保留。
-   */
-  const available = Boolean(scriptReady);
-  if (!installed && report && !asarReadable) installed = true;
-  const restorable = Boolean(available && (installed || !asarReadable));
-  let message = "";
-  if (!scriptReady) {
-    message = "自动播放补丁脚本缺失，无法安装或还原。";
-  } else if (!asarReadable) {
-    message =
-      report
-        ? "已按上次安装记录显示为已安装；当前 App 进程读不到 Hana 应用包，无法现场核验。"
-        : "当前 App 进程没有读取 Hana 应用包的权限，无法判断安装状态；安装/还原会交给子进程执行，可能弹出系统权限提示。";
-  } else if (installed) {
-    message = backup
-      ? "已允许自动播放；已保留可还原的应用包备份。"
-      : "已允许自动播放，但找不到未打补丁的应用包备份，暂不能自动还原。";
-  } else {
-    message = "未安装。补丁会修改 Program Files 下的 Hana 应用包，可能因权限失败。";
-  }
-  const patchState = !scriptReady
-    ? "unavailable"
-    : !asarReadable
-      ? "restricted"
-      : installed
-        ? "installed"
-        : "absent";
-  return {
-    id: "autoplay",
-    label: "自动播放策略补丁",
-    installed,
-    available,
-    restorable,
-    message,
-    backupCount: backup ? 1 : 0,
-    verified: asarReadable,
-    state: patchState,
-  };
-}
-
 function clipText(value, limit = 3000) {
   const text = String(value || "").trim();
   if (text.length <= limit) return text;
@@ -916,44 +615,13 @@ function patchStatusAll() {
     }
   };
 
-  const platform = process.platform;
   const icon = safe("icon", "喇叭图标", iconPatchStatus);
-  const csp = safe("csp", "媒体 CSP 补丁", cspPatchStatus);
-  const autoplay = safe("autoplay", "自动播放策略补丁", autoplayPatchStatus);
-
-  let rendererReady = false;
-  try {
-    rendererReady = fs.existsSync(path.join(HANA_HOME, "artifacts", "renderer"));
-  } catch {
-    rendererReady = platform === "win32" || platform === "darwin";
-  }
-  let asarReady = platform === "win32";
-  try {
-    asarReady = platform === "win32" || fs.existsSync(APP_ASAR_PATH);
-  } catch {
-    asarReady = platform === "win32";
-  }
-
-  icon.platformSupported = rendererReady;
-  icon.platform = platform;
-  csp.platformSupported = rendererReady;
-  csp.platform = platform;
-  autoplay.platformSupported = asarReady;
-  autoplay.platform = platform;
-  if (!asarReady) {
-    autoplay.available = false;
-    autoplay.restorable = false;
-    autoplay.message = "当前平台没有找到 Hana 应用包，自动播放补丁不可用。";
-  }
-
-  return { ok: true, icon, csp, autoplay, patches: { icon, csp, autoplay } };
+  icon.platform = process.platform;
+  return { ok: true, icon, patches: { icon } };
 }
 
 function patchStatusFor(kind) {
-  if (kind === "icon") return iconPatchStatus();
-  if (kind === "csp") return cspPatchStatus();
-  if (kind === "autoplay") return autoplayPatchStatus();
-  return null;
+  return kind === "icon" ? iconPatchStatus() : null;
 }
 
 function permissionHint(output) {
@@ -1109,8 +777,6 @@ function judgePatchResult(kind, result, { action = "apply" } = {}) {
 
 const PATCH_LABELS = {
   icon: "喇叭图标",
-  csp: "媒体 CSP 补丁",
-  autoplay: "自动播放策略补丁",
 };
 
 function numberOrNull(value) {
@@ -1172,16 +838,9 @@ function writePatchReport(kind, report) {
   }
 }
 
-function reportedInstalled(kind) {
-  const entry = readPatchReport()[kind];
-  return entry && entry.installed === true ? entry : null;
-}
-
 function patchFailureMessage(kind, result, status) {
   const label = status?.label || {
     icon: "喇叭图标",
-    csp: "媒体 CSP",
-    autoplay: "自动播放策略",
   }[kind] || "补丁";
   /*
    * 操作函数现在会把判定结论写进 `message`，路由层直接用它，
@@ -1200,38 +859,6 @@ function patchFailureMessage(kind, result, status) {
   if (result?.error) return String(result.error);
   if (status && status.available === false) return status.message || `${label}不可用。`;
   return raw ? `${label}操作失败：\n${raw}` : `${label}操作失败，脚本没有返回原因。`;
-}
-
-function ensureAutoplayBackup() {
-  /*
-   * 这一步只是「读得到就顺手备份一次」的优化，**不能**作为安装的前置门槛。
-   *
-   * App 进程的文件授权只覆盖自己的目录，Program Files 下的 app.asar 一律
-   * ERR_ACCESS_DENIED——连 existsSync 都会抛错。以前这里直接 throw，结果
-   * 自动播放补丁在真正调用脚本之前就被判失败，用户看到的就是
-   * 「Access to this API has been restricted」。
-   *
-   * 备份与「备份是否被污染」的校验本来就由 fix-autoplay-policy.mjs 负责：
-   * 它在写包之前把原始 app.asar 复制到 app-backups，并拒绝使用带补丁的备份。
-   * 所以这里读不到就静默跳过，交给子进程脚本完成。
-   */
-  try {
-    if (!fs.existsSync(APP_ASAR_PATH)) return;
-    if (fileContains(APP_ASAR_PATH, AUTOPLAY_MARKER)) return;
-    if (fs.existsSync(AUTOPLAY_STABLE_BACKUP) && !fileContains(AUTOPLAY_STABLE_BACKUP, AUTOPLAY_MARKER)) {
-      return;
-    }
-    fs.mkdirSync(path.dirname(AUTOPLAY_STABLE_BACKUP), { recursive: true });
-    fs.copyFileSync(APP_ASAR_PATH, AUTOPLAY_STABLE_BACKUP);
-    if (fileContains(AUTOPLAY_STABLE_BACKUP, AUTOPLAY_MARKER)) {
-      throw new Error("备份中仍检测到自动播放补丁，不能作为原始备份。");
-    }
-  } catch (error) {
-    if (/不能作为原始备份/.test(error instanceof Error ? error.message : String(error))) {
-      throw error;
-    }
-    /* 读不到/写不进 Program Files：交给带 --allow-fs 的子进程脚本处理。 */
-  }
 }
 
 async function applyIconPatch() {
@@ -1271,7 +898,12 @@ async function applyIconPatch() {
 }
 
 async function restoreIconPatch() {
-  const result = await runNodeScript(RESTORE_SCRIPT, ["--home", HANA_HOME, "--state", PATCH_STATE_PATH]);
+  const result = await runNodeScript(APPLY_SCRIPT, [
+    "--home", HANA_HOME,
+    "--app", APP_DIR,
+    "--state", PATCH_STATE_PATH,
+    "--remove",
+  ]);
   const verdict = judgePatchResult("icon", result, { action: "restore" });
   if (verdict.ok) {
     fs.writeFileSync(
@@ -1295,136 +927,10 @@ async function restoreIconPatch() {
   };
 }
 
-async function applyCspPatch() {
-  const result = await runNodeScript(CSP_SCRIPT, ["--home", HANA_HOME]);
-  const verdict = judgePatchResult("csp", result, { action: "apply" });
-  if (verdict.ok) writePatchReport("csp", { installed: true, changed: verdict.changed });
-  return {
-    ...result,
-    output: verdict.message,
-    message: verdict.message,
-    detail: verdict.detail,
-    changed: verdict.changed,
-    installed: verdict.installed,
-    alreadyPatched: Boolean(verdict.alreadyPatched),
-    ok: verdict.ok,
-    status: cspPatchStatus(),
-  };
-}
-
-async function restoreCspPatch() {
-  const before = cspPatchStatus();
-  if (!before.installed && !reportedInstalled("csp")) {
-    return { ok: false, output: "当前渲染器没有检测到媒体 CSP 补丁，无需还原。", status: before };
-  }
-  if (before.backupCount === 0) {
-    return { ok: false, output: "找不到 CSP 补丁的脚本备份，无法自动还原。", status: before };
-  }
-  const result = await runNodeScript(CSP_SCRIPT, ["--home", HANA_HOME, "--restore"]);
-  const verdict = judgePatchResult("csp", result, { action: "restore" });
-  if (verdict.ok) writePatchReport("csp", { installed: false });
-  return {
-    ...result,
-    output: verdict.message,
-    message: verdict.message,
-    detail: verdict.detail,
-    changed: verdict.changed,
-    installed: verdict.installed,
-    ok: verdict.ok,
-    status: cspPatchStatus(),
-  };
-}
-
-async function applyAutoplayPatch() {
-  const before = autoplayPatchStatus();
-  if (before.installed) {
-    return {
-      ok: true,
-      output: "自动播放策略补丁已安装（无需改动）。重开一次 Hana 窗口生效。",
-      message: "自动播放策略补丁已安装（无需改动）。重开一次 Hana 窗口生效。",
-      changed: 0,
-      installed: true,
-      alreadyPatched: true,
-      status: before,
-    };
-  }
-  try {
-    ensureAutoplayBackup();
-  } catch (error) {
-    return {
-      ok: false,
-      output: error instanceof Error ? error.message : String(error),
-      status: autoplayPatchStatus(),
-    };
-  }
-  const result = await runNodeScript(AUTOPLAY_SCRIPT, [
-    "--home", HANA_HOME,
-    "--app", APP_DIR,
-    "--asar", resolvePatchAsarPath(),
-  ], {
-    /* 脚本内部会用 `node --check` 校验改过的 main.bundle.cjs，需要能起子进程。 */
-    childProcess: true,
-  });
-  const verdict = judgePatchResult("autoplay", result, { action: "apply" });
-  if (verdict.ok) writePatchReport("autoplay", { installed: true, changed: verdict.changed });
-  return {
-    ...result,
-    output: verdict.message,
-    message: verdict.message,
-    detail: verdict.detail,
-    changed: verdict.changed,
-    installed: verdict.installed,
-    alreadyPatched: Boolean(verdict.alreadyPatched),
-    ok: verdict.ok,
-    status: autoplayPatchStatus(),
-  };
-}
-
-function restoreAutoplayPatch() {
-  const before = autoplayPatchStatus();
-  if (!before.installed && !reportedInstalled("autoplay")) {
-    return { ok: false, output: "当前 Hana 应用包里没有检测到自动播放补丁，无需还原。", status: before };
-  }
-  const backup = findAutoplayBackup();
-  if (!backup) {
-    return { ok: false, output: "找不到未打补丁的 app.asar 备份，无法自动还原。", status: before };
-  }
-  try {
-    const rollbackDir = path.join(DATA_DIR, "patch-backups", "autoplay");
-    fs.mkdirSync(rollbackDir, { recursive: true });
-    const rollbackPath = path.join(
-      rollbackDir,
-      `app.patched-${new Date().toISOString().replace(/[:.]/g, "-")}.asar`,
-    );
-    fs.copyFileSync(APP_ASAR_PATH, rollbackPath);
-    fs.copyFileSync(backup, APP_ASAR_PATH);
-    writePatchReport("autoplay", { installed: false });
-  } catch (error) {
-    return {
-      ok: false,
-      output: `还原 Hana 应用包失败：${error instanceof Error ? error.message : String(error)}`,
-      status: autoplayPatchStatus(),
-    };
-  }
-  const status = autoplayPatchStatus();
-  return {
-    ok: Boolean(!status.installed),
-    output: status.installed
-      ? "已复制备份，但应用包里仍检测到自动播放补丁标记。"
-      : `已从备份还原 Hana 应用包：${backup}`,
-    status,
-  };
-}
-
 async function runPatchOperation(action, kind) {
-  if (action === "apply") {
-    if (kind === "icon") return applyIconPatch();
-    if (kind === "csp") return applyCspPatch();
-    return applyAutoplayPatch();
-  }
-  if (kind === "icon") return restoreIconPatch();
-  if (kind === "csp") return restoreCspPatch();
-  return restoreAutoplayPatch();
+  /* 只有「注入脚本」这一种补丁，不再改宿主打包代码。 */
+  if (kind !== "icon") throw new Error(`不支持的补丁种类：${kind}`);
+  return action === "apply" ? applyIconPatch() : restoreIconPatch();
 }
 
 function patchResponse(kind, result) {
@@ -1568,104 +1074,12 @@ export default defineApp(async (sdk) => {
     }
   }
 
-  async function playGenerated(result) {
-    const fileName = writeAudioFile(PLAYBACK_DIR, result.bytes, result.format);
-    const filePath = path.join(PLAYBACK_DIR, fileName);
-    try {
-      await playAudioFile(filePath);
-    } catch (error) {
-      await sdk.logger.warn(
-        `朗读播放失败：${error instanceof Error ? error.message : String(error)}`,
-      );
-      throw error;
-    }
-    // 目录只用于当前播放；超过两小时的旧文件在下次播放时清理。
-    try {
-      const cutoff = Date.now() - 2 * 60 * 60 * 1000;
-      for (const name of fs.readdirSync(PLAYBACK_DIR)) {
-        const target = path.join(PLAYBACK_DIR, name);
-        if (fs.statSync(target).mtimeMs < cutoff) fs.unlinkSync(target);
-      }
-    } catch {
-      /* 清理失败不影响播放 */
-    }
-    return filePath;
-  }
-
   const lastAutoEntry = new Map();
   const lastManualText = new Map();
-  let autoReadController = null;
 
   function rememberManualRead(sessionPath, text) {
     if (!sessionPath || !text) return;
     lastManualText.set(sessionPath, String(text).trim());
-  }
-
-  async function readAssistantInBackground(raw, sessionPath) {
-    const controller = new AbortController();
-    autoReadController = controller;
-    let queueDir = "";
-    try {
-      /* 新回复到来时先停掉上一段，只读最新一条。 */
-      stopPlayback();
-      const current = await reloadConfig();
-      const scheme = pickScheme(current, current.activeSchemeId);
-      if (!scheme) return;
-      const limit = chunkLimitFor(scheme, current);
-      const plan = planSpeech(raw, {
-        selectionMode: current.selectionMode,
-        strategy: current.speech?.strategy,
-        emotion: current.speech?.emotion,
-        persona: current.speech?.persona,
-        quirkMode: current.speech?.persona?.quirk || "off",
-        context: {
-          sessionPath: sessionPath || "",
-        },
-        maxChunkChars: Math.min(100, limit),
-        hardMaxChars: limit,
-      });
-      const chunks = (plan.chunks || []).filter((chunk) => chunk.text);
-      if (!chunks.length) return;
-      const indexedChunks = chunks.map((chunk, index) => ({ ...chunk, _index: index }));
-      const effectiveScheme = { ...scheme, ...(await hostCredentialOverrides(scheme)) };
-      queueDir = path.join(PLAYBACK_DIR, `auto-${Date.now()}`);
-      const doneFile = path.join(queueDir, "done");
-      fs.mkdirSync(queueDir, { recursive: true });
-      const player = startStreamPlayback(queueDir, doneFile);
-      const fetch = (url, init) => sdk.network.fetch(url, init);
-      const synthesizeOne = async (chunk) => {
-        const index = Number(chunk._index);
-        const options = resolveOptions(effectiveScheme, config, chunkOverrides({}, chunk));
-        const value = await cachedSynthesize(
-          { cacheDir: CACHE_DIR, policy: cachePolicy(config) },
-          keyPartsFor(options, chunk.text),
-          () => synthesizeWithSpeed(options, chunk.text, fetch),
-        );
-        ensureAudioBytes(value, chunk.text);
-        const ext = value.format === "wav" ? "wav" : value.format === "ogg_opus" || value.format === "opus" ? "ogg" : value.format === "flac" ? "flac" : "mp3";
-        fs.writeFileSync(path.join(queueDir, `${String(index + 1).padStart(4, "0")}.${ext}`), value.bytes);
-        return value;
-      };
-        await runSpeechChunks(indexedChunks, synthesizeOne, {
-        concurrency: 3,
-        budgetBytes: AUDIO_LIMIT_BYTES,
-        deadlineMs: 90000,
-        signal: controller.signal,
-      });
-      fs.writeFileSync(doneFile, "");
-      await player;
-    } catch (error) {
-      await sdk.logger.warn(
-        `自动朗读失败：${error instanceof Error ? error.message : String(error)}`,
-      );
-    } finally {
-      if (autoReadController === controller) autoReadController = null;
-      try {
-        fs.rmSync(queueDir, { recursive: true, force: true });
-      } catch {
-        /* 清理失败不影响朗读 */
-      }
-    }
   }
 
   /** 合成一个已经切好的短段；流式朗读每段单独返回，先到先播。 */
@@ -2172,8 +1586,13 @@ export default defineApp(async (sdk) => {
   });
 
   /**
-   * 自动朗读只认「这一轮真正结束后的最后一条 assistant 正文」。
-   * 不监听 DOM、不注入宿主脚本；读取会话历史由 Hana 的 sessions 能力完成。
+   * 自动朗读的播放统一交给渲染层补丁（reader-lite.js）。
+   *
+   * 这里只做一件事：记录「这一轮已经落盘的最后一条 assistant」，
+   * 让手动按钮和自动朗读共用同一份去重状态，避免同一条读两遍。
+   *
+   * 为什么不在后端播放：后端播放和渲染层播放是两条独立链路，
+   * 同时存在会抢音频设备，表现就是「只听到最后一句」。
    */
   await sdk.hooks.on("agent/settled", async ({ session }) => {
     try {
@@ -2181,7 +1600,6 @@ export default defineApp(async (sdk) => {
       if (current.autoSpeak === false) return;
       const sessionPath = String(session?.sessionPath || "").trim();
       if (!sessionPath) return;
-      // 让宿主先把最终 assistant 消息落盘，避免读到工具调用前的中间态。
       await new Promise((resolve) => setTimeout(resolve, 350));
       const history = await sdk.sessions.history({
         sessionPath,
@@ -2193,17 +1611,8 @@ export default defineApp(async (sdk) => {
         .reverse()
         .find((item) => item?.role === "assistant" && String(item?.content || "").trim());
       if (!last) return;
-      const text = String(last.content || "").trim();
       const entryId = String(last.entryId || "").trim();
-      if (entryId && lastAutoEntry.get(sessionPath) === entryId) return;
-      if (lastManualText.get(sessionPath) === text) {
-        if (entryId) lastAutoEntry.set(sessionPath, entryId);
-        return;
-      }
-      lastAutoEntry.set(sessionPath, entryId || `text-${Date.now()}`);
-      const previous = autoReadController;
-      if (previous) previous.abort();
-      void readAssistantInBackground(text, sessionPath);
+      if (entryId) lastAutoEntry.set(sessionPath, entryId);
     } catch (error) {
       await sdk.logger.warn(
         `自动朗读检查失败：${error instanceof Error ? error.message : String(error)}`,
@@ -2335,7 +1744,14 @@ export default defineApp(async (sdk) => {
       try {
         const scheme = requireScheme(body?.scheme);
         const raw = String(body?.text || "").trim();
-        const restMax = Math.max(24, Math.min(100, chunkLimitFor(scheme, config)));
+        /*
+         * 首段刻意更短：TTS 的单次延迟和字数强相关，
+         * 先把 20 来字合成出来立刻出声，后面的段在播放时并行合成。
+         */
+        const restMax = Math.max(
+          40,
+          Math.min(Number(config.maxChunkLength) || 100, chunkLimitFor(scheme, config)),
+        );
         const plan = planSpeech(raw, {
           selectionMode: config.selectionMode,
           strategy: config.speech?.strategy,
@@ -2348,7 +1764,7 @@ export default defineApp(async (sdk) => {
             surface: body?.surface || "",
             mode: body?.mode || "",
           },
-          firstMaxChars: 30,
+          firstMaxChars: 24,
           maxChunkChars: restMax,
           hardMaxChars: restMax,
         });
@@ -2884,8 +2300,8 @@ export default defineApp(async (sdk) => {
         body = {};
       }
       const kind = String(body?.kind || "").trim();
-      if (!PATCH_KINDS.has(kind)) {
-        return c.json({ error: "kind 仅支持 icon、csp、autoplay。" }, 400);
+      if (kind !== "icon") {
+        return c.json({ error: "kind 仅支持 icon。" }, 400);
       }
       const result = await runPatchOperation("apply", kind);
       const payload = patchResponse(kind, result);
@@ -2905,8 +2321,8 @@ export default defineApp(async (sdk) => {
         body = {};
       }
       const kind = String(body?.kind || "").trim();
-      if (!PATCH_KINDS.has(kind)) {
-        return c.json({ error: "kind 仅支持 icon、csp、autoplay。" }, 400);
+      if (kind !== "icon") {
+        return c.json({ error: "kind 仅支持 icon。" }, 400);
       }
       const result = await runPatchOperation("restore", kind);
       const payload = patchResponse(kind, result);
