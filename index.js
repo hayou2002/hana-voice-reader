@@ -59,7 +59,7 @@ const PATCH_REPORT_PATH = path.join(DATA_DIR, "patch-report.json");
 const PATCH_TIMEOUT_MS = 120000;
 const PATCH_OUTPUT_LIMIT = 12000;
 const ICON_MARKER = "data-hana-voice-reader-icon";
-const APP_VERSION = "0.0.3.1";
+const APP_VERSION = "0.0.3";
 
 
 
