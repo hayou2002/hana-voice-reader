@@ -4,6 +4,7 @@ import {
   DEFAULT_CONFIG,
   normalizeConfig,
   normalizeScheme,
+  normalizeCustomPreset,
   toPublicConfig,
   writeConfig,
   readConfig,
@@ -105,4 +106,146 @@ test("default config is idempotent", () => {
 test("voice reader no longer carries ASR config", () => {
   const config = normalizeConfig({ asr: { enabled: true, profiles: [{ presetId: "mimo" }] } });
   assert.equal(config.asr, undefined, "识别已迁到语音输入扩展");
+});
+
+test("legacy persona and quirk values survive a reload", () => {
+  const config = normalizeConfig({
+    speech: {
+      persona: { mode: "gentle", custom: "", quirk: "light" },
+    },
+  });
+  assert.equal(config.speech.persona.mode, "warm-friend");
+  assert.equal(config.speech.persona.quirk, "tease");
+
+  const reloaded = normalizeConfig(config);
+  assert.deepEqual(reloaded.speech.persona, config.speech.persona);
+});
+
+test("custom speech presets keep speed, pauses and style", () => {
+  const preset = normalizeCustomPreset({
+    id: "sp_demo",
+    name: "  我的朗读方案  ",
+    speed: 1.08,
+    instruction: "  像朋友聊天，句间留一点呼吸。  ",
+    strategy: { sentencePauseMs: 210, paragraphPauseMs: 480, breathMode: "natural" },
+    emotion: { enabled: true, intensity: 1, sceneMode: "chat" },
+    persona: { mode: "warm-friend", custom: "", quirk: "off" },
+  });
+  assert.equal(preset.name, "我的朗读方案");
+  assert.equal(preset.instruction, "像朋友聊天，句间留一点呼吸。");
+  assert.equal(preset.strategy.sentencePauseMs, 210);
+  assert.equal(preset.strategy.paragraphPauseMs, 480);
+  assert.equal(preset.emotion.sceneMode, "chat");
+  assert.equal(preset.persona.mode, "warm-friend");
+});
+
+test("presetId only resolves to a real preset", () => {
+  const config = normalizeConfig({
+    speech: {
+      presetId: "sp_missing",
+      customPresets: [],
+    },
+  });
+  assert.equal(config.speech.presetId, "");
+
+  const withPreset = normalizeConfig({
+    speech: {
+      presetId: "sp_demo",
+      customPresets: [{ id: "sp_demo", name: "演示" }],
+    },
+  });
+  assert.equal(withPreset.speech.presetId, "sp_demo");
+});
+
+test("new configs start from the human-chat preset", () => {
+  const config = normalizeConfig({});
+  assert.equal(config.speech.presetId, "human-chat");
+});
+
+test("edited preset instruction survives a reload", () => {
+  const config = normalizeConfig({
+    speech: {
+      presetId: "human-chat",
+      presetInstruction: "  像老朋友聊天，句子之间留一点呼吸。  ",
+    },
+  });
+  assert.equal(config.speech.presetInstruction, "像老朋友聊天，句子之间留一点呼吸。");
+
+  const reloaded = normalizeConfig(config);
+  assert.equal(reloaded.speech.presetInstruction, config.speech.presetInstruction);
+});
+
+test("stale saves do not drop saved custom presets", async () => {
+  const sdk = memorySdk({
+    [CONFIG_KEY]: normalizeConfig({
+      speech: { customPresets: [{ id: "sp_keep", name: "保留方案" }] },
+    }),
+  });
+  const current = await readConfig(sdk);
+  const next = await writeConfig(sdk, {
+    ...current,
+    speech: { ...current.speech, customPresets: [] },
+  });
+  assert.deepEqual(next.speech.customPresets.map((item) => item.id), ["sp_keep"]);
+});
+
+test("removing a custom preset requires an explicit removePresetId", async () => {
+  const sdk = memorySdk({
+    [CONFIG_KEY]: normalizeConfig({
+      speech: { customPresets: [{ id: "sp_gone", name: "待删除" }] },
+    }),
+  });
+  const current = await readConfig(sdk);
+  const next = await writeConfig(sdk, {
+    ...current,
+    speech: {
+      ...current.speech,
+      customPresets: [],
+      removePresetId: "sp_gone",
+    },
+  });
+  assert.deepEqual(next.speech.customPresets, []);
+});
+
+test("preset overrides only accept builtin ids", () => {
+  const config = normalizeConfig({
+    speech: {
+      presetOverrides: {
+        "human-chat": { speed: 1.04 },
+        sp_demo: { speed: 1.2 },
+        unknown: { speed: 1.3 },
+      },
+    },
+  });
+  assert.deepEqual(Object.keys(config.speech.presetOverrides), ["human-chat"]);
+  assert.equal(config.speech.presetOverrides["human-chat"].speed, 1.04);
+});
+
+test("saving one preset override keeps others and reset removes one", async () => {
+  const sdk = memorySdk({
+    [CONFIG_KEY]: normalizeConfig({
+      speech: {
+        presetOverrides: {
+          "human-chat": { speed: 1.02 },
+          "quick-scan": { speed: 1.15 },
+        },
+      },
+    }),
+  });
+  const current = await readConfig(sdk);
+  const next = await writeConfig(sdk, {
+    ...current,
+    speech: {
+      ...current.speech,
+      presetOverrides: {
+        ...current.speech.presetOverrides,
+        "clear-explain": { speed: 1 },
+      },
+      resetPresetId: "human-chat",
+    },
+  });
+  assert.deepEqual(
+    Object.keys(next.speech.presetOverrides).sort(),
+    ["clear-explain", "quick-scan"],
+  );
 });

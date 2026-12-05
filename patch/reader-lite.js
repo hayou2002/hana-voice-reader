@@ -116,10 +116,11 @@
     });
   }
 
-  function scheduleBuffer(buffer, generation) {
+  function scheduleBuffer(buffer, generation, gapMs = 0) {
     if (generation !== playback.generation) return;
     const ctx = audioContext();
-    const at = Math.max(ctx.currentTime + 0.04, playback.nextAt || 0);
+    const gap = Math.max(0, Number(gapMs) || 0) / 1000;
+    const at = Math.max(ctx.currentTime + 0.04, playback.nextAt || 0) + gap;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(ctx.destination);
@@ -188,7 +189,7 @@
       const flush = () => {
         while (nextToPlay < chunks.length) {
           if (buffers[nextToPlay]) {
-            scheduleBuffer(buffers[nextToPlay], generation);
+            scheduleBuffer(buffers[nextToPlay], generation, chunks[nextToPlay]?.pauseAfterMs);
             buffers[nextToPlay] = null;
             playedChunks += 1;
             nextToPlay += 1;

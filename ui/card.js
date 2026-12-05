@@ -95,6 +95,56 @@ function activeScheme() {
   return schemeOf(state.config?.activeSchemeId) || (state.config?.schemes || [])[0] || null;
 }
 
+function builtinPresets() {
+  return Array.isArray(state.meta?.presets) ? state.meta.presets : [];
+}
+
+function customPresets() {
+  return Array.isArray(state.config?.speech?.customPresets)
+    ? state.config.speech.customPresets
+    : [];
+}
+
+function presetOverrides() {
+  const value = state.config?.speech?.presetOverrides;
+  return value && typeof value === "object" ? value : {};
+}
+
+function mergePreset(base, override) {
+  if (!base) return null;
+  if (!override) return base;
+  return {
+    ...base,
+    ...override,
+    strategy: { ...(base.strategy || {}), ...(override.strategy || {}) },
+    emotion: { ...(base.emotion || {}), ...(override.emotion || {}) },
+    persona: { ...(base.persona || {}), ...(override.persona || {}) },
+  };
+}
+
+function builtinPresetBase(id) {
+  return builtinPresets().find((item) => item.id === id) || null;
+}
+
+function presetOf(id) {
+  const base = builtinPresetBase(id);
+  if (base) return mergePreset(base, presetOverrides()[id]);
+  return customPresets().find((item) => item.id === id) || null;
+}
+
+function activePreset() {
+  return presetOf(state.config?.speech?.presetId || "");
+}
+
+let deleteArmTimer = null;
+let schemeArmTimer = null;
+let cacheArmTimer = null;
+
+function presetInstructionText(preset) {
+  const text = String(preset?.instruction || "");
+  return text.replaceAll("{pace}", "语速自然");
+}
+
 function formatBytes(bytes) {
   const value = Number(bytes) || 0;
   if (value < 1024) return `${value} B`;
@@ -240,6 +290,109 @@ function renderSpeechSettings() {
   setText("emotionIntensityValue", String(values.emotionIntensity));
 }
 
+function renderPresetSection() {
+  const chips = $("presetChips");
+  const selectWrap = $("customPresetSelect");
+  const instruction = $("presetInstruction");
+  const badge = $("presetBadge");
+  const hint = $("presetHint");
+  if (!chips || !selectWrap) return;
+
+  const active = activePreset();
+  const activeId = state.config?.speech?.presetId || "";
+  chips.replaceChildren();
+  for (const preset of builtinPresets()) {
+    const button = node("button", `preset-chip${preset.id === activeId ? " is-active" : ""}`, preset.name);
+    button.type = "button";
+    button.title = preset.description || preset.name;
+    button.addEventListener("click", () => applyPreset(preset.id));
+    chips.append(button);
+  }
+
+  const saved = customPresets();
+  const menu = $("customPresetMenu");
+  menu.replaceChildren();
+  if (!saved.length) {
+    menu.append(node("div", "preset-menu-empty", "还没有自定义方案"));
+  }
+  for (const preset of saved) {
+    const item = node("button", "preset-menu-item", preset.name);
+    item.type = "button";
+    item.dataset.id = preset.id;
+    item.title = preset.name;
+    item.setAttribute("role", "option");
+    item.addEventListener("click", () => {
+      setPresetSelection(preset.id);
+      closePresetMenu();
+    });
+    menu.append(item);
+  }
+  setPresetSelection(saved.some((preset) => preset.id === activeId) ? activeId : "");
+  if (instruction) {
+    const fallback = String(state.config?.speech?.presetInstruction || "");
+    instruction.value = active ? presetInstructionText(active) : fallback;
+    instruction.placeholder = "例如：像朋友聊天，语速自然，句间留一点呼吸。";
+  }
+  const overridden = Boolean(activeId && builtinPresetBase(activeId) && presetOverrides()[activeId]);
+  const resetButton = $("resetPresetBtn");
+  if (resetButton) resetButton.hidden = !overridden;
+  if (badge) {
+    badge.textContent = active ? `${active.name}${overridden ? " · 已调整" : ""}` : "自定义";
+    badge.className = `badge${active ? " ok" : ""}`;
+  }
+  if (hint) {
+    const speech = state.config?.speech || {};
+    const strategy = speech.strategy || {};
+    const speed = Number(state.config?.speed) || 1;
+    const summary = `${active?.name || "当前设置"} · ${speed.toFixed(2)}× · 句停 ${Number(strategy.sentencePauseMs ?? 0)}ms · 段停 ${Number(strategy.paragraphPauseMs ?? 0)}ms`;
+    hint.textContent = active?.description
+      ? `${summary}。${active.description}${overridden ? "（已保存本机调整）" : ""}`
+      : `${summary}。当前细节还没有保存成方案。`;
+  }
+}
+
+function closePresetMenu() {
+  const menu = $("customPresetMenu");
+  const button = $("customPresetSelect");
+  if (menu) menu.hidden = true;
+  if (button) button.setAttribute("aria-expanded", "false");
+}
+
+function disarmDelete() {
+  clearTimeout(deleteArmTimer);
+  deleteArmTimer = null;
+  const button = $("deletePresetBtn");
+  if (!button) return;
+  button.dataset.armedId = "";
+  button.textContent = "删除";
+  button.classList.remove("is-armed");
+}
+
+function setPresetSelection(id) {
+  const button = $("customPresetSelect");
+  const label = $("customPresetLabel");
+  const menu = $("customPresetMenu");
+  const deleteButton = $("deletePresetBtn");
+  if (!button) return;
+  const saved = customPresets();
+  const preset = saved.find((item) => item.id === id) || null;
+  button.dataset.value = preset ? preset.id : "";
+  if (label) {
+    label.textContent = preset?.name || (saved.length ? "已存方案" : "暂无方案");
+  }
+  button.title = preset?.name || "已保存的朗读方案";
+  if (menu) {
+    for (const item of menu.querySelectorAll(".preset-menu-item")) {
+      item.classList.toggle("is-selected", item.dataset.id === preset?.id);
+    }
+  }
+  if (deleteButton) {
+    deleteButton.hidden = saved.length === 0;
+    deleteButton.disabled = !preset;
+  }
+  disarmDelete();
+}
+
 function renderCache() {
   const stats = state.cache?.stats || state.cache || {};
   setText("cacheFiles", String(stats.files ?? stats.count ?? 0));
@@ -328,6 +481,7 @@ async function loadPatches() {
 function renderAll() {
   renderHeader();
   renderSchemeList();
+  renderPresetSection();
   renderSpeechSettings();
   renderCache();
   renderPatches();
@@ -374,6 +528,7 @@ function schemeDraftFromService(service) {
 }
 
 function openEditor(scheme = null) {
+  disarmSchemeDelete();
   state.editingId = scheme?.id || "";
   state.draft = scheme ? { ...scheme } : null;
   state.voiceOptions = [];
@@ -399,6 +554,7 @@ function openEditor(scheme = null) {
 }
 
 function closeEditor() {
+  disarmSchemeDelete();
   $("schemeForm").hidden = true;
   state.draft = null;
   state.editingId = "";
@@ -578,7 +734,6 @@ async function toggleScheme(id, enabled) {
 async function deleteScheme() {
   const scheme = schemeOf(state.editingId);
   if (!scheme) return;
-  if (!window.confirm(`删除「${scheme.name || "这个方案"}」？`)) return;
   try {
     const schemes = (state.config.schemes || []).filter((item) => item.id !== scheme.id);
     const next = {
@@ -591,6 +746,26 @@ async function deleteScheme() {
   } catch (error) {
     notify(error.message, "bad");
   }
+}
+
+function disarmSchemeDelete() {
+  clearTimeout(schemeArmTimer);
+  schemeArmTimer = null;
+  const button = $("deleteSchemeBtn");
+  if (!button) return;
+  button.dataset.armedId = "";
+  button.textContent = "删除";
+  button.classList.remove("is-armed");
+}
+
+function disarmCacheClear() {
+  clearTimeout(cacheArmTimer);
+  cacheArmTimer = null;
+  const button = $("cacheClearBtn");
+  if (!button) return;
+  button.dataset.armed = "";
+  button.textContent = "清空缓存";
+  button.classList.remove("is-armed");
 }
 
 async function fetchModels() {
@@ -791,42 +966,234 @@ function renderStatusMessage(message, tone = "") {
   element.className = `hint${tone ? ` ${tone}` : ""}`;
 }
 
+function readSpeechForm() {
+  return {
+    speed: Number($("globalSpeed").value) || 1,
+    maxChunkLength: Number($("maxChunk").value) || 100,
+    selectionMode: $("selectionMode").value,
+    strategy: {
+      enabled: $("strategyEnabled").checked,
+      breathMode: $("breathReduce").checked ? "reduce" : "natural",
+      codeMode: $("codeMode").value,
+      technicalMode: $("technicalMode").value,
+      numberMode: $("numberMode").value,
+      emphasis: $("emphasis").value,
+      paragraphPauseMs: Number($("paragraphPause").value) || 0,
+      sentencePauseMs: Number($("sentencePause").value) || 0,
+      skipUrls: $("skipUrls").checked,
+      skipEmoji: $("skipEmoji").checked,
+      maxChars: state.config?.speech?.strategy?.maxChars || 12000,
+    },
+    emotion: {
+      enabled: $("emotionEnabled").checked,
+      intensity: Number($("emotionIntensity").value) || 0,
+      sceneMode: $("emotionScene").value,
+    },
+    persona: {
+      mode: $("personaMode").value,
+      custom: $("personaCustom").value.trim(),
+      quirk: $("quirkMode").value,
+    },
+    instruction: String($("presetInstruction")?.value || "").trim().slice(0, 400),
+  };
+}
+
+function presetMatchesConfig(preset, form) {
+  if (!preset) return false;
+  if (Math.abs(Number(preset.speed ?? 1) - form.speed) > 0.001) return false;
+  for (const key of [
+    "enabled",
+    "breathMode",
+    "sentencePauseMs",
+    "paragraphPauseMs",
+    "emphasis",
+    "codeMode",
+    "technicalMode",
+    "numberMode",
+    "skipUrls",
+    "skipEmoji",
+  ]) {
+    if (preset.strategy?.[key] !== form.strategy[key]) return false;
+  }
+  for (const key of ["enabled", "intensity", "sceneMode"]) {
+    if (preset.emotion?.[key] !== form.emotion[key]) return false;
+  }
+  for (const key of ["mode", "custom", "quirk"]) {
+    if (String(preset.persona?.[key] || "") !== String(form.persona[key] || "")) return false;
+  }
+  return true;
+}
+
+async function applyPreset(id) {
+  const preset = presetOf(id);
+  if (!preset) return;
+  const speech = state.config?.speech || {};
+  const next = {
+    ...state.config,
+    speed: Number(preset.speed) || 1,
+    speech: {
+      ...speech,
+      presetId: preset.id,
+      presetInstruction: "",
+      strategy: { ...(speech.strategy || {}), ...(preset.strategy || {}) },
+      emotion: { ...(speech.emotion || {}), ...(preset.emotion || {}) },
+      persona: { ...(speech.persona || {}), ...(preset.persona || {}) },
+    },
+  };
+  try {
+    await saveConfig(next, `已应用「${preset.name}」`);
+  } catch (error) {
+    notify(error.message, "bad");
+  }
+}
+
+async function resetPresetDefaults() {
+  const speech = state.config?.speech || {};
+  const id = speech.presetId || "";
+  const base = builtinPresetBase(id);
+  if (!base) return;
+  const next = {
+    ...state.config,
+    speed: Number(base.speed) || 1,
+    speech: {
+      ...speech,
+      presetId: id,
+      presetInstruction: "",
+      resetPresetId: id,
+      strategy: { ...(speech.strategy || {}), ...(base.strategy || {}) },
+      emotion: { ...(speech.emotion || {}), ...(base.emotion || {}) },
+      persona: { ...(speech.persona || {}), ...(base.persona || {}) },
+    },
+  };
+  try {
+    await saveConfig(next, `已恢复「${base.name}」默认`);
+  } catch (error) {
+    notify(error.message, "bad");
+  }
+}
+
+async function saveCustomPreset() {
+  const name = String($("presetNameInput")?.value || "").trim();
+  if (!name) {
+    notify("先给方案起个名字", "warn");
+    $("presetNameInput")?.focus();
+    return;
+  }
+  const form = readSpeechForm();
+  const id = `sp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+  const preset = {
+    id,
+    name: name.slice(0, 40),
+    speed: form.speed,
+      instruction: form.instruction,
+    strategy: form.strategy,
+    emotion: form.emotion,
+    persona: form.persona,
+  };
+  const speech = state.config?.speech || {};
+  const next = {
+    ...state.config,
+    speech: {
+      ...speech,
+      presetId: id,
+      customPresets: [...customPresets(), preset],
+    },
+  };
+  try {
+    await saveConfig(next, `已保存方案「${preset.name}」`);
+      $("presetSaveRow").hidden = true;
+      $("presetNameInput").value = "";
+  } catch (error) {
+    notify(error.message, "bad");
+  }
+}
+
+async function deleteCustomPreset(id) {
+  const preset = customPresets().find((item) => item.id === id);
+  if (!preset) return;
+  const speech = state.config?.speech || {};
+  const next = {
+    ...state.config,
+    speech: {
+      ...speech,
+      customPresets: customPresets().filter((item) => item.id !== id),
+      removePresetId: id,
+      presetId: speech.presetId === id ? "" : speech.presetId,
+    },
+  };
+  try {
+    await saveConfig(next, `已删除方案「${preset.name}」`);
+  } catch (error) {
+    notify(error.message, "bad");
+  }
+}
+
 async function saveSpeechSettings() {
   const button = $("saveSpeechBtn");
   setBusy(button, true, "保存中…");
   try {
+    const form = readSpeechForm();
+    const speech = state.config?.speech || {};
+    const activeId = speech.presetId || "";
+    const base = activeId ? builtinPresetBase(activeId) : null;
+    const custom = activeId ? customPresets().some((item) => item.id === activeId) : false;
+
+    let presetId = activeId;
+    let presetInstruction = "";
+    let resetPresetId = "";
+    let customPresetsNext = customPresets();
+    const presetOverridesNext = { ...presetOverrides() };
+
+    if (base) {
+      const untouched =
+        presetMatchesConfig(base, form) && form.instruction === presetInstructionText(base);
+      if (untouched) {
+        delete presetOverridesNext[base.id];
+        resetPresetId = base.id;
+      } else {
+        presetOverridesNext[base.id] = {
+          speed: form.speed,
+          instruction: form.instruction,
+          strategy: form.strategy,
+          emotion: form.emotion,
+          persona: form.persona,
+        };
+      }
+    } else if (custom) {
+      customPresetsNext = customPresetsNext.map((preset) =>
+        preset.id === activeId
+          ? {
+              ...preset,
+              speed: form.speed,
+              instruction: form.instruction,
+              strategy: form.strategy,
+              emotion: form.emotion,
+              persona: form.persona,
+            }
+          : preset,
+      );
+    } else {
+      presetId = "";
+      presetInstruction = form.instruction;
+    }
+
     const next = {
       ...state.config,
       autoSpeak: $("autoSpeakInline").checked,
       stopOnSessionSwitch: $("stopOnSwitch").checked,
-      speed: Number($("globalSpeed").value) || 1,
-      maxChunkLength: Number($("maxChunk").value) || 100,
-      selectionMode: $("selectionMode").value,
+      speed: form.speed,
+      maxChunkLength: form.maxChunkLength,
+      selectionMode: form.selectionMode,
       speech: {
-        ...(state.config.speech || {}),
-        strategy: {
-          enabled: $("strategyEnabled").checked,
-          breathMode: $("breathReduce").checked ? "reduce" : "natural",
-          codeMode: $("codeMode").value,
-          technicalMode: $("technicalMode").value,
-          numberMode: $("numberMode").value,
-          emphasis: $("emphasis").value,
-          paragraphPauseMs: Number($("paragraphPause").value) || 0,
-          sentencePauseMs: Number($("sentencePause").value) || 0,
-          skipUrls: $("skipUrls").checked,
-          skipEmoji: $("skipEmoji").checked,
-          maxChars: state.config.speech?.strategy?.maxChars || 12000,
-        },
-        emotion: {
-          enabled: $("emotionEnabled").checked,
-          intensity: Number($("emotionIntensity").value) || 0,
-          sceneMode: $("emotionScene").value,
-        },
-        persona: {
-          mode: $("personaMode").value,
-          custom: $("personaCustom").value.trim(),
-          quirk: $("quirkMode").value,
-        },
+        ...speech,
+        presetId,
+        presetInstruction,
+        presetOverrides: presetOverridesNext,
+        customPresets: customPresetsNext,
+        resetPresetId,
+        strategy: form.strategy,
+        emotion: form.emotion,
+        persona: form.persona,
       },
       cache: {
         ...(state.config.cache || {}),
@@ -837,7 +1204,14 @@ async function saveSpeechSettings() {
       },
     };
     await saveConfig(next);
-    renderStatusMessage("已保存，下一次朗读生效", "ok");
+    renderStatusMessage(
+      base
+        ? `已保存「${base.name}」的本机调整`
+        : custom
+          ? "已更新当前方案"
+          : "已保存，下一次朗读生效",
+      "ok",
+    );
   } catch (error) {
     renderStatusMessage(error.message, "bad");
   } finally {
@@ -947,7 +1321,21 @@ function bindEvents() {
   $("schemeFormClose").addEventListener("click", closeEditor);
   $("changePresetBtn").addEventListener("click", () => showStep("preset"));
   $("schemeSaveBtn").addEventListener("click", saveScheme);
-  $("deleteSchemeBtn").addEventListener("click", deleteScheme);
+  $("deleteSchemeBtn").addEventListener("click", () => {
+    const button = $("deleteSchemeBtn");
+    const id = state.editingId || "";
+    if (!id) return;
+    if (button.dataset.armedId !== id) {
+      disarmSchemeDelete();
+      button.dataset.armedId = id;
+      button.textContent = "确认删除";
+      button.classList.add("is-armed");
+      schemeArmTimer = setTimeout(disarmSchemeDelete, 8000);
+      return;
+    }
+    disarmSchemeDelete();
+    deleteScheme();
+  });
   $("testSchemeBtn").addEventListener("click", testScheme);
   $("fetchModelsBtn").addEventListener("click", fetchModels);
   $("fetchVoicesBtn").addEventListener("click", fetchVoices);
@@ -963,6 +1351,58 @@ function bindEvents() {
   $("globalSpeed").addEventListener("input", () => {
     setText("globalSpeedValue", `${Number($("globalSpeed").value).toFixed(2)}×`);
   });
+  $("customPresetSelect").addEventListener("click", () => {
+    const menu = $("customPresetMenu");
+    const open = menu.hidden;
+    menu.hidden = !open;
+    $("customPresetSelect").setAttribute("aria-expanded", String(open));
+  });
+  $("applyPresetBtn").addEventListener("click", () => {
+    const id = $("customPresetSelect").dataset.value || "";
+    if (!id) {
+      notify("先选择一个已保存方案", "warn");
+      return;
+    }
+    applyPreset(id);
+  });
+  $("resetPresetBtn").addEventListener("click", resetPresetDefaults);
+  $("savePresetBtn").addEventListener("click", () => {
+    closePresetMenu();
+    const row = $("presetSaveRow");
+    row.hidden = false;
+    $("presetNameInput").focus();
+  });
+  $("presetNameConfirm").addEventListener("click", saveCustomPreset);
+  $("presetNameCancel").addEventListener("click", () => {
+    $("presetSaveRow").hidden = true;
+    $("presetNameInput").value = "";
+  });
+  $("presetNameInput").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      saveCustomPreset();
+    } else if (event.key === "Escape") {
+      $("presetSaveRow").hidden = true;
+    }
+  });
+  $("deletePresetBtn").addEventListener("click", () => {
+    const id = $("customPresetSelect").dataset.value || "";
+    if (!id) return;
+    const button = $("deletePresetBtn");
+    if (button.dataset.armedId !== id) {
+      disarmDelete();
+      button.dataset.armedId = id;
+      button.textContent = "确认删除";
+      button.classList.add("is-armed");
+      deleteArmTimer = setTimeout(disarmDelete, 8000);
+      return;
+    }
+    disarmDelete();
+    deleteCustomPreset(id);
+  });
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".preset-select-wrap")) closePresetMenu();
+  });
   $("emotionIntensity").addEventListener("input", () => {
     setText("emotionIntensityValue", $("emotionIntensity").value);
   });
@@ -975,13 +1415,29 @@ function bindEvents() {
       });
       state.cache = data.stats ? data : { stats: data };
       renderCache();
-      setText("cacheStatus", "缓存已清理");
+        const removed = Number(data.removed) || 0;
+        const files = Number(data.files) || 0;
+        const bytes = Number(data.bytes) || 0;
+        setText(
+          "cacheStatus",
+          removed
+            ? `已按上限清理：删除 ${removed} 个 / ${formatBytes(bytes)}，现有 ${files} 个`
+            : `未超上限，无需删除；现有 ${files} 个，共 ${formatBytes(state.cache?.stats?.bytes || 0)}`,
+        );
     } catch (error) {
       setText("cacheStatus", error.message);
     }
   });
   $("cacheClearBtn").addEventListener("click", async () => {
-    if (!window.confirm("清空全部语音缓存？")) return;
+    const button = $("cacheClearBtn");
+    if (button.dataset.armed !== "yes") {
+      button.dataset.armed = "yes";
+      button.textContent = "确认清空";
+      button.classList.add("is-armed");
+      cacheArmTimer = setTimeout(disarmCacheClear, 8000);
+      return;
+    }
+    disarmCacheClear();
     try {
       const data = await post("/cache-clear");
       state.cache = data.stats ? data : { stats: data };
@@ -1014,7 +1470,71 @@ async function runPatch(action) {
   }
 }
 
+function setupScrollIndicator() {
+  const indicator = document.createElement("div");
+  indicator.className = "scroll-indicator";
+  document.body.append(indicator);
+  let hideTimer = null;
+
+  function activeScroller() {
+    const card = document.querySelector(".card-scroll");
+    if (card) {
+      const overflow = getComputedStyle(card).overflowY;
+      if (overflow !== "visible" && card.scrollHeight > card.clientHeight + 1) return card;
+    }
+    return document.scrollingElement;
+  }
+
+  function update(show) {
+    const scroller = activeScroller();
+    if (!scroller) return;
+    const isRoot = scroller === document.scrollingElement;
+    const clientHeight = isRoot ? window.innerHeight : scroller.clientHeight;
+    const scrollHeight = scroller.scrollHeight;
+    if (scrollHeight <= clientHeight + 1) {
+      indicator.classList.remove("is-visible");
+      return;
+    }
+    const rect = isRoot ? { top: 0, right: window.innerWidth } : scroller.getBoundingClientRect();
+    const thumbHeight = Math.max(
+      36,
+      Math.min(clientHeight - 24, (clientHeight * clientHeight) / scrollHeight),
+    );
+    const travel = Math.max(0, clientHeight - thumbHeight - 12);
+    const maxScroll = Math.max(1, scrollHeight - clientHeight);
+    const progress = Math.min(1, Math.max(0, scroller.scrollTop / maxScroll));
+    indicator.style.height = `${thumbHeight}px`;
+    indicator.style.top = `${rect.top + 6 + progress * travel}px`;
+    indicator.style.right = `${Math.max(3, window.innerWidth - rect.right + 4)}px`;
+    if (show) {
+      indicator.classList.add("is-visible");
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => indicator.classList.remove("is-visible"), 2000);
+    }
+  }
+
+  let frame = 0;
+  const onScroll = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      update(true);
+    });
+  };
+  window.addEventListener("scroll", onScroll, { passive: true });
+  const card = document.querySelector(".card-scroll");
+  if (card) card.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", () => update(false), { passive: true });
+  if (typeof ResizeObserver === "function") {
+    const observer = new ResizeObserver(() => update(false));
+    observer.observe(document.body);
+    if (card) observer.observe(card);
+  }
+  update(false);
+}
+
 async function boot() {
+  setupScrollIndicator();
   if (typeof hana?.ready === "function") {
     try {
       await hana.ready();

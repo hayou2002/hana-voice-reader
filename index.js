@@ -10,6 +10,7 @@ import { builtinVoicesFor, listModels, listVoices } from "./voice/tts/voice-list
 import { combineWavWithGaps, concatBytes } from "./voice/audio.js";
 import { planSpeech, SPEECH_POLICY_VERSION } from "./voice/speech-text.js";
 import { capabilityForService, emotionParamFor } from "./voice/emotion.js";
+import { BUILTIN_SPEECH_PRESETS, findSpeechPreset, renderPresetInstruction } from "./voice/presets.js";
 import { runSpeechChunks } from "./voice/speech-runner.js";
 import {
   cachedSynthesize,
@@ -58,7 +59,7 @@ const PATCH_REPORT_PATH = path.join(DATA_DIR, "patch-report.json");
 const PATCH_TIMEOUT_MS = 120000;
 const PATCH_OUTPUT_LIMIT = 12000;
 const ICON_MARKER = "data-hana-voice-reader-icon";
-const APP_VERSION = "0.1.0";
+const APP_VERSION = "0.0.3";
 
 
 
@@ -145,6 +146,12 @@ function resolveOptions(scheme, config, overrides = {}) {
     ? requestedFormat
     : format;
   const baseInstruction = String(scheme.instruction || "").trim();
+  const preset = findSpeechPreset(config, config.speech?.presetId);
+  const presetOverride = String(config.speech?.presetInstruction || "").trim();
+  const presetInstruction =
+    capabilityForService(service.id) === "instruction"
+      ? renderPresetInstruction(presetOverride ? { instruction: presetOverride } : preset, speed)
+      : "";
   const extraInstruction = capabilityForService(service.id) === "instruction"
     ? String(overrides.instruction || overrides.style || "").trim()
     : "";
@@ -153,7 +160,7 @@ function resolveOptions(scheme, config, overrides = {}) {
     config.speech?.strategy?.breathMode !== "off"
       ? "保持自然、安静的呼吸，不要加入明显的吸气声、喘息或额外换气声。"
       : "";
-  const instruction = [baseInstruction, extraInstruction, breathInstruction]
+  const instruction = [presetInstruction, baseInstruction, extraInstruction, breathInstruction]
     .filter(Boolean)
     .filter((value, index, list) => list.indexOf(value) === index)
     .join("\n")
@@ -219,7 +226,7 @@ function keyPartsFor(options, chunk) {
     instruction: options.config.instruction,
     outputFormat: options.config.outputFormat,
     preprocessVersion: `speech-${SPEECH_POLICY_VERSION}`,
-    styleVersion: "style-2-breath",
+    styleVersion: "style-3-preset",
     apiKeyHash: apiKey
       ? crypto.createHash("sha256").update(apiKey, "utf8").digest("hex").slice(0, 16)
       : "",
@@ -1665,6 +1672,16 @@ export default defineApp(async (sdk) => {
             platform: process.platform,
             appVersion: APP_VERSION,
           },
+          presets: BUILTIN_SPEECH_PRESETS.map((preset) => ({
+            id: preset.id,
+            name: preset.name,
+            description: preset.description,
+            speed: preset.speed,
+            instruction: preset.instruction,
+            strategy: preset.strategy,
+            emotion: preset.emotion,
+            persona: preset.persona,
+          })),
         },
       });
     });

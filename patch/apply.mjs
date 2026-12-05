@@ -24,7 +24,7 @@ import { applyInjection, removeInjection, resolveHanaHome } from "./hana-patch.m
 const MARKER = "data-hana-voice-reader-icon";
 const SCRIPT_NAME = "voice-reader-icon.js";
 /* 改脚本内容时 +1，浏览器才会丢掉缓存里的旧版本。 */
-const VERSION = "44";
+const VERSION = "45";
 const SCRIPT_FLAG = "__hanaVoiceReaderLite";
 const SOURCE_REL = path.join("patch", "reader-lite.js");
 

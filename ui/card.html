@@ -201,6 +201,41 @@
         <section id="panelSpeech" class="tab-panel" role="tabpanel" hidden>
           <section class="block">
             <div class="block-head">
+              <div><h2>朗读方案</h2><p class="block-note">先选整体风格，细节放到高级里微调。</p></div>
+              <span id="presetBadge" class="badge">未选择</span>
+            </div>
+            <div id="presetChips" class="preset-chips" role="list"></div>
+            <div class="preset-custom-row preset-picker-row">
+              <div class="preset-select-wrap">
+                <button id="customPresetSelect" class="preset-select" type="button" aria-haspopup="listbox" aria-expanded="false">
+                  <span id="customPresetLabel" class="preset-select-label">已存方案</span>
+                  <span class="preset-select-caret" aria-hidden="true"></span>
+                </button>
+                <div id="customPresetMenu" class="preset-menu" role="listbox" hidden></div>
+              </div>
+              <div class="preset-row-actions">
+                <button id="applyPresetBtn" class="button ghost small" type="button">应用</button>
+                <button id="savePresetBtn" class="button ghost small" type="button">另存为</button>
+                <button id="resetPresetBtn" class="button ghost small" type="button" title="恢复当前预设的默认设置" hidden>复原</button>
+                <button id="deletePresetBtn" class="button danger small" type="button" hidden>删除</button>
+              </div>
+            </div>
+            <div id="presetSaveRow" class="preset-custom-row preset-save-row" hidden>
+              <input id="presetNameInput" type="text" maxlength="40" placeholder="给这个方案起个名字" />
+              <button id="presetNameConfirm" class="button primary small" type="button">保存</button>
+              <button id="presetNameCancel" class="button ghost small" type="button">取消</button>
+            </div>
+            <label class="field">
+              <span class="field-title">风格说明 <span class="badge">可选</span></span>
+              <textarea id="presetInstruction" rows="2" maxlength="400" placeholder="例如：像朋友聊天，语速自然，句间留一点呼吸。"></textarea>
+              <span class="field-note">只对支持风格指令的供应商生效：MiMo、Step、OpenAI Realtime。</span>
+            </label>
+            <p id="presetHint" class="hint"></p>
+            <p class="hint">自定义方案会出现在「语音合成」列表；通话里的流式朗读由 Hana 宿主决定，目前只认内置适配器。</p>
+          </section>
+
+          <section class="block">
+            <div class="block-head">
               <div><h2>播放</h2><p class="block-note">控制自动朗读和整体节奏。</p></div>
             </div>
             <div class="switch-row">
@@ -212,7 +247,7 @@
               <label class="switch"><input id="stopOnSwitch" type="checkbox" role="switch" aria-label="切换会话时停止朗读" /><span class="switch-track"><span class="switch-thumb"></span></span></label>
             </div>
             <div class="form-grid">
-              <label class="field"><span class="field-title">全局语速</span><span class="range-row"><input id="globalSpeed" type="range" min="0.5" max="2" step="0.05" /><output id="globalSpeedValue" class="value-pill">1.00×</output></span></label>
+              <label class="field"><span class="field-title">全局语速</span><span class="range-row"><input id="globalSpeed" type="range" min="0.7" max="1.5" step="0.01" /><output id="globalSpeedValue" class="value-pill">1.00×</output></span><span class="field-note">真人闲聊推荐 1.00×；1.25× 已属于明显加速。</span></label>
               <label class="field"><span class="field-title">单段字数</span><input id="maxChunk" type="number" min="40" max="1200" step="10" inputmode="numeric" /></label>
             </div>
             <label class="field">
@@ -227,8 +262,10 @@
             </label>
           </section>
 
+          <details class="advanced-block">
+            <summary>高级：文本清理与语气</summary>
           <section class="block">
-            <div class="block-head"><div><h2>智能清理</h2><p class="block-note">代码、链接、数字和技术串怎么读。</p></div></div>
+            <div class="block-head"><div><h2>文本清理</h2><p class="block-note">代码、链接、数字和技术串怎么读。</p></div></div>
             <div class="switch-row"><div class="switch-copy"><span class="row-title">启用文本清理</span><span class="row-note">关闭后尽量按原文朗读</span></div><label class="switch"><input id="strategyEnabled" type="checkbox" role="switch" aria-label="启用文本清理" /><span class="switch-track"><span class="switch-thumb"></span></span></label></div>
             <div class="switch-row compact"><div class="switch-copy"><span class="row-title">减少换气声</span><span class="row-note">合并短句后再合成，减少分段起音处的吸气声</span></div><label class="switch"><input id="breathReduce" type="checkbox" role="switch" aria-label="减少换气声" /><span class="switch-track"><span class="switch-thumb"></span></span></label></div>
             <div class="form-grid">
@@ -249,12 +286,13 @@
             <div class="form-grid">
               <label class="field"><span class="field-title">情绪强度</span><span class="range-row"><input id="emotionIntensity" type="range" min="0" max="2" step="1" /><output id="emotionIntensityValue" class="value-pill">1</output></span></label>
               <label class="field"><span class="field-title">场景</span><select id="emotionScene"><option value="auto">自动</option><option value="chat">闲聊</option><option value="work">工作</option><option value="project">长程项目</option><option value="study">备考</option><option value="neutral">中性</option></select></label>
-              <label class="field"><span class="field-title">性格</span><select id="personaMode"><option value="">不设置</option><option value="gentle">温柔</option><option value="calm">沉稳</option><option value="lively">生动</option><option value="professional">专业</option><option value="custom">自定义</option></select></label>
-              <label class="field"><span class="field-title">即兴语气</span><select id="quirkMode"><option value="off">关闭</option><option value="light">轻微</option><option value="full">明显</option></select></label>
+              <label class="field"><span class="field-title">性格</span><select id="personaMode"><option value="">不设置</option><option value="calm-pro">沉稳专业</option><option value="warm-friend">温和朋友</option><option value="playful-kid">轻快小辈</option><option value="dry-witty">冷幽默</option><option value="gentle-teacher">耐心讲解</option><option value="custom">自定义</option></select></label>
+              <label class="field"><span class="field-title">即兴语气</span><select id="quirkMode"><option value="off">关闭</option><option value="tease">轻调侃</option><option value="cute">小撒娇</option></select></label>
             </div>
             <label class="field"><span class="field-title">自定义性格描述</span><textarea id="personaCustom" rows="2" maxlength="160" placeholder="例如：像一位耐心、克制的老师"></textarea></label>
-            <div class="form-actions"><span id="speechStatus" class="hint"></span><span class="form-spacer"></span><button id="saveSpeechBtn" class="button primary" type="button">保存朗读设置</button></div>
           </section>
+          </details>
+          <div class="form-actions"><span id="speechStatus" class="hint"></span><span class="form-spacer"></span><button id="saveSpeechBtn" class="button primary" type="button">保存朗读设置</button></div>
         </section>
 
         <section id="panelStable" class="tab-panel" role="tabpanel" hidden>
@@ -313,9 +351,10 @@
               <label class="field"><span class="field-title">保留天数</span><span class="input-suffix"><input id="cacheMaxAge" type="number" min="1" max="90" step="1" /><span>天</span></span></label>
             </div>
             <div class="button-row">
-              <button id="cachePruneBtn" class="button ghost" type="button">立即清理</button>
+              <button id="cachePruneBtn" class="button ghost" type="button">按上限清理</button>
               <button id="cacheClearBtn" class="button danger" type="button">清空缓存</button>
             </div>
+            <p class="hint">只有缓存超过容量上限或保留天数时才自动删除；想全部清掉请用「清空缓存」。</p>
             <p id="cacheStatus" class="hint" role="status"></p>
           </section>
 

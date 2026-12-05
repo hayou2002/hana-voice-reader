@@ -18,6 +18,7 @@
 import { SERVICE_BY_ID, TTS_SERVICES } from "./tts-catalog.js";
 import { DEFAULT_EMOTION, DEFAULT_STRATEGY } from "./speech-text.js";
 import { PERSONA_IDS, QUIRK_MODES } from "./emotion.js";
+import { BUILTIN_PRESET_IDS } from "./presets.js";
 
 const CONFIG_KEY = "voice-config-v3";
 const LEGACY_KEYS = ["voice-config-v2", "voice-config-v1"];
@@ -62,6 +63,10 @@ export const DEFAULT_CONFIG = {
   activeSchemeId: "",
   schemes: [],
   speech: {
+    presetId: "human-chat",
+    presetInstruction: "",
+    presetOverrides: {},
+    customPresets: [],
     strategy: { ...DEFAULT_STRATEGY },
     emotion: { ...DEFAULT_EMOTION },
     persona: { mode: "", custom: "", quirk: "off" },
@@ -92,6 +97,23 @@ function bool(value, fallback) {
 function oneOf(value, allowed, fallback) {
   return allowed.includes(value) ? value : fallback;
 }
+
+/**
+ * 旧版设置页把「性格」写成了 gentle / calm / lively / professional，
+ * 但存储层只认 PERSONA_PRESETS 的 id；这些值以前会在保存时被静默重置。
+ * 这里把历史值映射到最接近的正式 id，保证老用户重新打开时能看到原选择。
+ */
+const LEGACY_PERSONA_ALIASES = {
+  gentle: "warm-friend",
+  calm: "calm-pro",
+  lively: "playful-kid",
+  professional: "calm-pro",
+};
+
+const LEGACY_QUIRK_ALIASES = {
+  light: "tease",
+  full: "cute",
+};
 
 let schemeSeq = 0;
 
@@ -229,6 +251,83 @@ function migrateLegacySchemes(legacy) {
 
 /* ── 整体配置 ── */
 
+export function normalizeStrategy(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  return {
+    enabled: bool(source.enabled, DEFAULT_STRATEGY.enabled),
+    codeMode: oneOf(source.codeMode, ["announce", "skip", "read"], DEFAULT_STRATEGY.codeMode),
+    technicalMode: oneOf(source.technicalMode, ["pronoun", "literal", "skip"], DEFAULT_STRATEGY.technicalMode),
+    skipUrls: bool(source.skipUrls, DEFAULT_STRATEGY.skipUrls),
+    skipEmoji: bool(source.skipEmoji, DEFAULT_STRATEGY.skipEmoji),
+    numberMode: oneOf(source.numberMode, ["smart", "literal"], DEFAULT_STRATEGY.numberMode),
+    paragraphPauseMs: intInRange(source.paragraphPauseMs, 0, 1200, DEFAULT_STRATEGY.paragraphPauseMs),
+    sentencePauseMs: intInRange(source.sentencePauseMs, 0, 600, DEFAULT_STRATEGY.sentencePauseMs),
+    emphasis: oneOf(source.emphasis, ["off", "moderate", "strong"], DEFAULT_STRATEGY.emphasis),
+    breathMode: oneOf(source.breathMode, ["natural", "reduce", "off"], "reduce"),
+    maxChars: intInRange(source.maxChars, 200, 50000, DEFAULT_STRATEGY.maxChars),
+  };
+}
+
+export function normalizeEmotion(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  return {
+    enabled: bool(source.enabled, DEFAULT_EMOTION.enabled),
+    intensity: intInRange(source.intensity, 0, 2, DEFAULT_EMOTION.intensity),
+    sceneMode: oneOf(
+      source.sceneMode,
+      ["auto", "chat", "work", "project", "study", "neutral"],
+      DEFAULT_EMOTION.sceneMode,
+    ),
+  };
+}
+
+export function normalizePersona(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const rawMode = str(source.mode);
+  const mode = Object.prototype.hasOwnProperty.call(LEGACY_PERSONA_ALIASES, rawMode)
+    ? LEGACY_PERSONA_ALIASES[rawMode]
+    : rawMode;
+  const rawQuirk = str(source.quirk);
+  const quirk = Object.prototype.hasOwnProperty.call(LEGACY_QUIRK_ALIASES, rawQuirk)
+    ? LEGACY_QUIRK_ALIASES[rawQuirk]
+    : rawQuirk;
+  return {
+    mode: PERSONA_IDS.has(mode) ? mode : "",
+    custom: str(source.custom).trim().slice(0, 160),
+    quirk: oneOf(quirk, QUIRK_MODES, "off"),
+  };
+}
+
+/** 用户另存的朗读方案；只保存「怎么读」，不碰供应商和密钥。 */
+export function normalizeCustomPreset(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = str(raw.id).trim();
+  if (!id.startsWith("sp_")) return null;
+  const name = str(raw.name).trim().slice(0, 40);
+  if (!name) return null;
+  return {
+    id,
+    name,
+    speed: clampNumber(raw.speed, 0.5, 2, 1),
+    instruction: str(raw.instruction).trim().slice(0, 400),
+    strategy: normalizeStrategy(raw.strategy),
+    emotion: normalizeEmotion(raw.emotion),
+    persona: normalizePersona(raw.persona),
+  };
+}
+
+/** 内置预设的本机调整版；只允许内置 id，字段与自定义方案一致。 */
+export function normalizePresetOverride(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    speed: clampNumber(raw.speed, 0.5, 2, 1),
+    instruction: str(raw.instruction).trim().slice(0, 400),
+    strategy: normalizeStrategy(raw.strategy),
+    emotion: normalizeEmotion(raw.emotion),
+    persona: normalizePersona(raw.persona),
+  };
+}
+
 export function normalizeConfig(raw) {
   const input = raw && typeof raw === "object" ? raw : {};
 
@@ -251,35 +350,8 @@ export function normalizeConfig(raw) {
     "fullText",
   );
 
-  const strategyRaw = input.speech?.strategy && typeof input.speech.strategy === "object"
-    ? input.speech.strategy
-    : {};
-  const strategy = {
-    enabled: bool(strategyRaw.enabled, DEFAULT_STRATEGY.enabled),
-    codeMode: oneOf(strategyRaw.codeMode, ["announce", "skip", "read"], DEFAULT_STRATEGY.codeMode),
-    technicalMode: oneOf(strategyRaw.technicalMode, ["pronoun", "literal", "skip"], DEFAULT_STRATEGY.technicalMode),
-    skipUrls: bool(strategyRaw.skipUrls, DEFAULT_STRATEGY.skipUrls),
-    skipEmoji: bool(strategyRaw.skipEmoji, DEFAULT_STRATEGY.skipEmoji),
-    numberMode: oneOf(strategyRaw.numberMode, ["smart", "literal"], DEFAULT_STRATEGY.numberMode),
-    paragraphPauseMs: intInRange(strategyRaw.paragraphPauseMs, 0, 1200, DEFAULT_STRATEGY.paragraphPauseMs),
-    sentencePauseMs: intInRange(strategyRaw.sentencePauseMs, 0, 600, DEFAULT_STRATEGY.sentencePauseMs),
-    emphasis: oneOf(strategyRaw.emphasis, ["off", "moderate", "strong"], DEFAULT_STRATEGY.emphasis),
-    breathMode: oneOf(strategyRaw.breathMode, ["natural", "reduce", "off"], "reduce"),
-    maxChars: intInRange(strategyRaw.maxChars, 200, 50000, DEFAULT_STRATEGY.maxChars),
-  };
-
-  const emotionRaw = input.speech?.emotion && typeof input.speech.emotion === "object"
-    ? input.speech.emotion
-    : {};
-  const emotion = {
-    enabled: bool(emotionRaw.enabled, DEFAULT_EMOTION.enabled),
-    intensity: intInRange(emotionRaw.intensity, 0, 2, DEFAULT_EMOTION.intensity),
-    sceneMode: oneOf(
-      emotionRaw.sceneMode,
-      ["auto", "chat", "work", "project", "study", "neutral"],
-      DEFAULT_EMOTION.sceneMode,
-    ),
-  };
+  const strategy = normalizeStrategy(input.speech?.strategy);
+  const emotion = normalizeEmotion(input.speech?.emotion);
 
   const cacheRaw = input.cache && typeof input.cache === "object" ? input.cache : {};
   const cache = {
@@ -296,14 +368,34 @@ export function normalizeConfig(raw) {
    *   - persona 是一段稳定人设，作为 instruction 前缀，每段重复；
    *   - quirk 是按配额放行的即兴语气。
    */
-  const personaRaw = input.speech?.persona && typeof input.speech.persona === "object"
-    ? input.speech.persona
-    : {};
-  const persona = {
-    mode: PERSONA_IDS.has(str(personaRaw.mode)) ? str(personaRaw.mode) : "",
-    custom: str(personaRaw.custom).trim().slice(0, 160),
-    quirk: oneOf(personaRaw.quirk, QUIRK_MODES, "off"),
-  };
+  const persona = normalizePersona(input.speech?.persona);
+
+  const customPresets = [];
+  const seenPresets = new Set();
+  for (const item of Array.isArray(input.speech?.customPresets) ? input.speech.customPresets : []) {
+    const preset = normalizeCustomPreset(item);
+    if (!preset || seenPresets.has(preset.id) || BUILTIN_PRESET_IDS.has(preset.id)) continue;
+    seenPresets.add(preset.id);
+    customPresets.push(preset);
+  }
+  const presetIdRaw = str(input.speech?.presetId);
+  const presetIdValid = BUILTIN_PRESET_IDS.has(presetIdRaw)
+    || customPresets.some((preset) => preset.id === presetIdRaw);
+  const hasSpeechSection = Boolean(input.speech && typeof input.speech === "object");
+  const presetId = presetIdValid
+    ? presetIdRaw
+    : hasSpeechSection
+      ? ""
+      : DEFAULT_CONFIG.speech.presetId;
+
+  const presetOverrides = {};
+  const rawOverrides = input.speech?.presetOverrides;
+  if (rawOverrides && typeof rawOverrides === "object") {
+    for (const id of BUILTIN_PRESET_IDS) {
+      const override = normalizePresetOverride(rawOverrides[id]);
+      if (override) presetOverrides[id] = override;
+    }
+  }
 
   return {
     autoSpeak: input.autoSpeak !== false,
@@ -313,7 +405,16 @@ export function normalizeConfig(raw) {
     selectionMode,
     activeSchemeId,
     schemes,
-    speech: { strategy, emotion, persona },
+    speech: {
+      presetId,
+      /* 用户直接改过风格说明时，覆盖预设自带文案；切换预设会清空。 */
+      presetInstruction: str(input.speech?.presetInstruction).trim().slice(0, 400),
+      presetOverrides,
+      customPresets,
+      strategy,
+      emotion,
+      persona,
+    },
     cache,
   };
 }
@@ -348,12 +449,46 @@ export async function readConfig(sdk) {
 export async function writeConfig(sdk, patch, { preserveSecrets = true } = {}) {
   const current = await readConfig(sdk);
   const incoming = patch && typeof patch === "object" ? patch : {};
+  const incomingSpeech = incoming.speech && typeof incoming.speech === "object" ? incoming.speech : {};
   const nextRaw = {
     ...current,
     ...incoming,
-    speech: { ...current.speech, ...(incoming.speech || {}) },
+    speech: { ...current.speech, ...incomingSpeech },
     cache: { ...current.cache, ...(incoming.cache || {}) },
   };
+
+  /*
+   * 自定义朗读方案按 id 合并，而不是整表覆盖。
+   *
+   * 卡片是长期打开的，它的 state 可能比磁盘旧；如果普通保存直接提交整张表，
+   * 旧状态会把刚保存的方案冲掉。删除则必须显式带 removePresetId，
+   * 这样「没带上」和「要求删除」能被区分开。
+   */
+  const removePresetId = str(incomingSpeech.removePresetId).trim();
+  const mergedPresets = new Map();
+  for (const preset of current.speech?.customPresets || []) mergedPresets.set(preset.id, preset);
+  for (const preset of Array.isArray(incomingSpeech.customPresets)
+    ? incomingSpeech.customPresets
+    : current.speech?.customPresets || []) {
+    if (preset?.id) mergedPresets.set(preset.id, preset);
+  }
+  if (removePresetId) mergedPresets.delete(removePresetId);
+  nextRaw.speech.customPresets = [...mergedPresets.values()];
+  delete nextRaw.speech.removePresetId;
+
+  /*
+   * 内置预设的调整版同样按 id 合并；「恢复默认」显式带 resetPresetId。
+   */
+  const resetPresetId = str(incomingSpeech.resetPresetId).trim();
+  const currentOverrides = current.speech?.presetOverrides || {};
+  const incomingOverrides =
+    incomingSpeech.presetOverrides && typeof incomingSpeech.presetOverrides === "object"
+      ? incomingSpeech.presetOverrides
+      : currentOverrides;
+  const mergedOverrides = { ...currentOverrides, ...incomingOverrides };
+  if (resetPresetId) delete mergedOverrides[resetPresetId];
+  nextRaw.speech.presetOverrides = mergedOverrides;
+  delete nextRaw.speech.resetPresetId;
 
   if (preserveSecrets) {
     const currentSchemes = new Map((current.schemes || []).map((item) => [item.id, item]));
