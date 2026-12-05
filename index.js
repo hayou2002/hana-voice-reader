@@ -59,7 +59,7 @@ const PATCH_REPORT_PATH = path.join(DATA_DIR, "patch-report.json");
 const PATCH_TIMEOUT_MS = 120000;
 const PATCH_OUTPUT_LIMIT = 12000;
 const ICON_MARKER = "data-hana-voice-reader-icon";
-const APP_VERSION = "0.0.3";
+const APP_VERSION = "0.0.3.1";
 
 
 
@@ -1192,11 +1192,31 @@ export default defineApp(async (sdk) => {
 
   /* ── 媒体适配器：让 Hana 自己的语音合成管道能调用这些方案 ── */
 
+  function builtinStaticScheme(params = {}) {
+    const service = SERVICE_BY_ID.get("vr-volcengine");
+    return {
+      id: STATIC_MODEL_ID,
+      serviceId: "vr-volcengine",
+      name: "豆包语音合成（内置）",
+      baseUrl: service?.defaultBaseUrl || "",
+      model: STATIC_MODEL_ID,
+      voice:
+        String(params.voice || "").trim() ||
+        service?.defaultVoice ||
+        "zh_female_vv_uranus_bigtts",
+      speed: "",
+      format: "mp3",
+      hostProviderId: service?.hostProviderId || "",
+      enabled: true,
+    };
+  }
+
   await sdk.media.registerAdapter({
     id: ADAPTER_ID,
     name: "语音朗读",
     displayName: "语音朗读",
     types: ["speech"],
+    speech: { supportsStreaming: true },
     protocolIds: TTS_SERVICES.map((service) => service.protocolId),
     capabilities: {
       formats: [...new Set(TTS_SERVICES.flatMap((service) => service.formats || []))],
@@ -1204,7 +1224,11 @@ export default defineApp(async (sdk) => {
       speedMax: 4,
     },
     async submit(params = {}, ctx = {}) {
-      const scheme = pickScheme(config, params.modelId || params.providerId) || requireScheme();
+      const requestedModel = String(params.modelId || "");
+      const scheme =
+        requestedModel === STATIC_MODEL_ID
+          ? builtinStaticScheme(params)
+          : pickScheme(config, requestedModel || params.providerId) || requireScheme();
       const text = String(params.text ?? params.prompt ?? "");
       if (!text.trim()) throw new Error("要朗读的文字是空的。");
       const limit = chunkLimitFor(scheme, config);
